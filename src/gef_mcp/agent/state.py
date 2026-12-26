@@ -1,0 +1,104 @@
+"""Session state snapshot for the agent. Standard library only.
+
+Every read is defensive: GEF is not modified by us, and a remote session may be
+running a revision whose helpers differ from the ones we know about.
+"""
+
+from __future__ import annotations
+
+import platform
+from typing import Any
+
+_MODE_ORDER = (
+    ("is_qemu_system", "qemu-system"),
+    ("is_kgdb", "kgdb"),
+    ("is_vmware", "vmware"),
+    ("is_wine", "wine"),
+    ("is_remote_debug", "qemu-user"),
+)
+
+
+def _call(obj: Any, name: str, default: Any = None) -> Any:
+    fn = getattr(obj, name, None)
+    if fn is None:
+        return default
+    try:
+        return fn()
+    except Exception:
+        return default
+
+
+def _mode(gef_mod: Any, pid: Any) -> str:
+    if gef_mod is None:
+        return "unknown"
+    available = False
+    for name, label in _MODE_ORDER:
+        fn = getattr(gef_mod, name, None)
+        if fn is None:
+            continue
+        available = True
+        try:
+            if fn():
+                return label
+        except Exception:
+            continue
+    if not available:
+        return "unknown"
+    return "userspace" if pid else "none"
+
+
+def _breakpoints(gdb_mod: Any) -> list[dict]:
+    out: list[dict] = []
+    try:
+        for bp in gdb_mod.breakpoints() or ():
+            out.append({
+                "number": getattr(bp, "number", None),
+                "location": str(getattr(bp, "location", "") or ""),
+                "enabled": bool(getattr(bp, "enabled", True)),
+            })
+    except Exception:
+        return []
+    return out
+
+
+def snapshot(gdb_mod: Any, gef_mod: Any | None) -> dict:
+    pid = None
+    threads = 0
+    try:
+        inferior = gdb_mod.selected_inferior()
+        pid = getattr(inferior, "pid", None)
+        threads = len(inferior.threads() or ())
+    except Exception:
+        pass
+
+    thread_readable = False
+    try:
+        gdb_mod.selected_thread()
+        thread_readable = True
+    except Exception:
+        pass
+
+    try:
+        inferiors = len(gdb_mod.inferiors() or ())
+    except Exception:
+        inferiors = 0
+
+    mode = _mode(gef_mod, pid)
+    arch = _call(gef_mod, "get_arch") if gef_mod is not None else None
+    if arch is not None:
+        arch = str(arch)
+
+    return {
+        "gdb_version": getattr(gdb_mod, "VERSION", None),
+        "python_version": platform.python_version(),
+        "gef_path": getattr(gef_mod, "GEF_FILEPATH", None) if gef_mod is not None else None,
+        "gef_rc": getattr(gef_mod, "GEF_RC", None) if gef_mod is not None else None,
+        "gef_temp_dir": getattr(gef_mod, "GEF_TEMP_DIR", None) if gef_mod is not None else None,
+        "mode": mode,
+        "arch": arch,
+        "running": bool(pid) and mode != "none" and thread_readable,
+        "pid": pid,
+        "threads": threads,
+        "inferiors": inferiors,
+        "breakpoints": _breakpoints(gdb_mod),
+    }

@@ -820,6 +820,27 @@ def test_command_detail_slims_default_preconditions():
   pre = detail["data"]["preconditions"]
   assert pre == {"requires_running": True}
   agent.stop()
+
+
+def test_command_detail_carries_module_note_only_for_matching_entries():
+  angr = make_entry("angr", summary="Use angr to find simple constraints.")
+  checksec = make_entry("checksec", summary="Check binary protections.")
+  tools, agent, _session = make_tools(entries=[angr, checksec])
+  detail = tools.command_detail("angr")["data"]
+  assert "angr" in detail["preconditions"]["module_note"]
+  plain = tools.command_detail("checksec")["data"]
+  assert "module_note" not in plain["preconditions"]
+  assert "module_note" not in plain
+  agent.stop()
+
+
+def test_instructions_name_the_kernel_symbol_setup_commands():
+  # fresh kernel sessions need the symbol loaders first; KASLR/raw-dump
+  # targets otherwise hide every kernel command behind NO_SYMBOL
+  from gef_mcp.server.app import INSTRUCTIONS
+
+  assert "vmlinux-to-elf-apply" in INSTRUCTIONS
+  assert "ksymaddr-remote-apply" in INSTRUCTIONS
 def test_command_detail_doc_drops_duplicated_sections_and_ansi():
   entries = [
     {

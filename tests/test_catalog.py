@@ -46,6 +46,75 @@ ENTRIES = [
     },
   },
   {
+    "name": "angr",
+    "aliases": [],
+    "category": "01-h. Debugging Support - Emulation",
+    "summary": "Use angr to find simple constraints.",
+    "doc": "Use angr to find simple constraints.",
+    "example": "angr -f 0x400607 -a 0x400613 -s $rdi 30",
+    "note": (
+      "If the symbolic memory overwrites the stack canary, angr may fail to "
+      "find the solution."
+    ),
+    "syntax": "usage: angr [-h] [-f FIND] [-a AVOID]",
+    "schema": {"type": "object", "properties": {}},
+    "preconditions": {
+      "requires_running": True,
+      "requires_kernel": False,
+      "requires_arch_set": True,
+      "required_modes": [],
+      "excluded_modes": [],
+      "required_archs": [],
+      "excluded_archs": [],
+      "modules": [],
+      "timeout": None,
+    },
+  },
+  {
+    "name": "vmlinux-to-elf-apply",
+    "aliases": [],
+    "category": "06-e. Qemu-system/KGDB Cooperation - Linux Symbol/Type",
+    "summary": "Apply symbols from kallsyms in memory using vmlinux-to-elf.",
+    "doc": "",
+    "example": "",
+    "note": "",
+    "syntax": "usage: vmlinux-to-elf-apply",
+    "schema": {"type": "object", "properties": {}},
+    "preconditions": {
+      "requires_running": True,
+      "requires_kernel": True,
+      "requires_arch_set": False,
+      "required_modes": ["qemu-system", "vmware"],
+      "excluded_modes": [],
+      "required_archs": [],
+      "excluded_archs": [],
+      "modules": [],
+      "timeout": None,
+    },
+  },
+  {
+    "name": "ksymaddr-remote-apply",
+    "aliases": ["ks-apply"],
+    "category": "06-e. Qemu-system/KGDB Cooperation - Linux Symbol/Type",
+    "summary": "Apply symbol from kallsyms in memory.",
+    "doc": "",
+    "example": "",
+    "note": "",
+    "syntax": "usage: ksymaddr-remote-apply",
+    "schema": {"type": "object", "properties": {}},
+    "preconditions": {
+      "requires_running": True,
+      "requires_kernel": True,
+      "requires_arch_set": False,
+      "required_modes": ["qemu-system", "vmware", "kgdb"],
+      "excluded_modes": [],
+      "required_archs": [],
+      "excluded_archs": [],
+      "modules": [],
+      "timeout": None,
+    },
+  },
+  {
     "name": "kwalk rbtree",
     "aliases": [],
     "category": "06-g. Qemu-system/KGDB Cooperation",
@@ -100,6 +169,31 @@ def test_kernel_intent_matches_kernel_category_commands():
   kgdb = {"running": True, "mode": "kgdb", "arch": "x86_64", "kernel": True}
   names = [e.name for e in cat.search("kernel", state=kgdb)]
   assert "kwalk rbtree" in names
+
+
+def test_symbolic_execution_intent_surfaces_angr():
+  # "symbolic" appears in no scored field of GEF's angr entry (name, alias,
+  # category, summary, doc) - only in its note, which _score never reads -
+  # so the vocabulary has to map the intent onto the command name.
+  cat = Catalog.from_entries(ENTRIES)
+  assert "angr" in [e.name for e in cat.search("symbolic")]
+  names = [e.name for e in cat.search("symbolic execution path to address")]
+  assert "angr" in names
+  # the +3.0 name hit must outrank "to"-shaped stopword text matches
+  assert names[0] == "angr"
+
+
+def test_kernel_symbol_intent_surfaces_the_apply_loaders():
+  cat = Catalog.from_entries(ENTRIES)
+  names = [e.name for e in cat.search("kernel symbols kaslr kallsyms")]
+  assert names[:2] == ["vmlinux-to-elf-apply", "ksymaddr-remote-apply"]
+
+
+def test_module_note_is_attached_only_to_entries_that_need_it():
+  cat = Catalog.from_entries(ENTRIES)
+  assert "angr" in cat.get("angr").preconditions["module_note"]
+  assert "module_note" not in cat.get("checksec").preconditions
+  assert "module_note" not in cat.get("vmlinux-to-elf-apply").preconditions
 
 
 def test_search_grouped_explains_unavailable_commands():

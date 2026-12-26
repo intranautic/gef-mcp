@@ -55,6 +55,10 @@ class CatalogEntry:
     name = data.get("name", "") or ""
     syntax = data.get("syntax", "") or ""
     doc = data.get("doc", "") or ""
+    preconditions = dict(data.get("preconditions") or {})
+    note = _MODULE_NOTES.get(name)
+    if note is not None:
+      preconditions["module_note"] = note
     return cls(
       name=name,
       aliases=list(data.get("aliases") or []),
@@ -65,7 +69,7 @@ class CatalogEntry:
       note=data.get("note", "") or "",
       syntax=syntax,
       schema=data.get("schema") or {},
-      preconditions=data.get("preconditions") or {},
+      preconditions=preconditions,
       policy_class=data.get("policy_class")
       or policy.classify_gef_command(name, syntax, doc),
     )
@@ -92,6 +96,26 @@ _SYNONYMS = {
   "breakpoints": ("break", "breakpoint"),
   "pattern": ("cyclic",),
   "exploit": ("gadget", "gadgets", "pattern", "canary"),
+  # "symbolic" appears in no scored field of GEF's angr entry (name, alias,
+  # category, summary, doc) - only in its note, which _score never reads -
+  # so the intent has to map onto the command name.
+  "symbolic": ("angr",),
+  # kernel symbol resolution: the -apply loaders carry the tokens in their
+  # names while the KASLR/kallsyms wording lives only in their summaries.
+  "kaslr": ("vmlinux", "ksymaddr", "kallsyms"),
+  "kallsyms": ("vmlinux", "ksymaddr", "kaslr"),
+}
+
+# Some GEF commands need a python module the managed GEF venv does not carry
+# (angr publishes no py3.14 wheels, like ropper). The agent snapshot cannot
+# probe imports, so state can never turn the gap into a blocking rule; the
+# curated note rides with the preconditions and command_detail surfaces it
+# next to them (slimming keeps it only for commands that have a note).
+_MODULE_NOTES = {
+  "angr": (
+    "requires the angr python module; not provisioned in the managed GEF "
+    "venv (no py3.14 wheels) — see README known limitations"
+  ),
 }
 
 

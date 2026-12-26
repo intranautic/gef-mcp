@@ -167,3 +167,8 @@ Python 3.12, and the newest release still does. GEF's `ropper` and `rp` commands
 therefore unavailable in the managed instance. `capstone`, `unicorn` and
 `keystone-engine` install normally; per-package status is recorded in `gef.lock`, and
 the catalog reports which commands need which module.
+
+GEF's `angr` command ships in the catalog but cannot run in the managed instance —
+`angr` publishes no Python 3.14 wheels, so it is not provisioned in the managed venv
+(like `ropper`; per-package status is recorded in `gef.lock`). `command_detail`
+flags affected commands with a module note so the gap is visible up front.

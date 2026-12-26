@@ -155,3 +155,19 @@ def test_audit_log_records_entries():
       "outcome": "denied",
     }
   ]
+
+
+def test_heap_try_family_is_mutate_not_read():
+  """heap try-malloc/free/realloc/calloc call libc in the target - they
+  mutate the heap, so they must not pass as read-only commands."""
+  from gef_mcp.server import policy
+  for name in (
+    "heap try-malloc",
+    "heap try-free",
+    "heap try-realloc",
+    "heap try-calloc",
+  ):
+    assert policy.classify_gef_command(name) == policy.MUTATE, name
+  # the read-only heap inspectors stay read
+  for name in ("heap chunks", "heap bins tcache", "heap arena"):
+    assert policy.classify_gef_command(name) == policy.READ, name

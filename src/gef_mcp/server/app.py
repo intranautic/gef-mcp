@@ -34,7 +34,10 @@ stock GDB does not:
   chunks/bins/arenas/top, search memory/patterns, canary. Heap commands need
   a running, stopped target - check unavailable[] instead of guessing.
 - Kernel/QEMU: kernel commands need a KGDB/QEMU-gdbstub session; in a plain
-  userspace session they appear under unavailable with that reason.
+  userspace session they appear under unavailable with that reason. On a
+  fresh kernel session run vmlinux-to-elf-apply then ksymaddr-remote-apply
+  first (both fs-write: pass allow_mutation=true) - they resolve kernel
+  symbols so later kernel commands report real names instead of NO_SYMBOL.
 - Set breakpoints by address or symbol, verify with session state, then
   continue/step. A failed breakpoint must come back ok:false - trust
   status/error over output text. On PIE binaries a file offset is not an

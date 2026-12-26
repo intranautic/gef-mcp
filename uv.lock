@@ -199,11 +199,11 @@ dev = [
 ]
 
 [package.metadata]
-requires-dist = [{ name = "mcp", specifier = ">=1.2" }]
+requires-dist = [{ name = "mcp", specifier = ">=2.0" }]
 
 [package.metadata.requires-dev]
 dev = [
-    { name = "mcp", specifier = ">=1.2" },
+    { name = "mcp", specifier = ">=2.0" },
     { name = "pytest", specifier = ">=9" },
 ]
 

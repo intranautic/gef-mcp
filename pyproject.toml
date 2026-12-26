@@ -3,14 +3,14 @@ name = "gef-mcp"
 version = "0.1.0"
 description = "MCP server exposing the bata24/gef GDB extension to LLM agents"
 requires-python = ">=3.14"
-dependencies = ["mcp>=1.2"]
+dependencies = ["mcp>=2.0"]
 
 [project.scripts]
 gef-mcp = "gef_mcp.server.app:main"
 gef-mcp-install-opencode = "gef_mcp.server.install_opencode:main"
 
 [dependency-groups]
-dev = ["pytest>=9", "mcp>=1.2"]
+dev = ["pytest>=9", "mcp>=2.0"]
 
 [build-system]
 requires = ["setuptools>=68"]

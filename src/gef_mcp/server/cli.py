@@ -1,26 +1,24 @@
-"""The single ``gef-mcp`` command: serve (default), install, doctor.
+"""The single ``gef-mcp`` command: serve (default), install, doctor, http, logs, hook.
 
     gef-mcp                        run the MCP server over stdio
     gef-mcp install <agent>...     register the server with MCP clients
     gef-mcp doctor                 diagnose the installation
+    gef-mcp http                   serve Streamable HTTP (loopback, token)
+    gef-mcp logs                   export session traces to a support ZIP
+    gef-mcp hook                   link an agent transcript to the next server start
 
 MCP clients launch the bare command, so no arguments must keep serving.
+Subcommand implementations import lazily so none of them boot the server.
 """
 
 from __future__ import annotations
 
 import argparse
 import importlib.metadata
+import os
 import sys
 
 from gef_mcp.server import install
-
-
-def _serve() -> int:
-  from gef_mcp.server.app import serve_stdio
-
-  serve_stdio()
-  return 0
 
 
 def _doctor(args: argparse.Namespace) -> int:
@@ -84,8 +82,6 @@ def build_parser() -> argparse.ArgumentParser:
   parser.add_argument("--version", action="version", version=f"gef-mcp {version}")
   sub = parser.add_subparsers(dest="command")
 
-  sub.add_parser("serve", help="run the MCP server over stdio (the default)")
-
   p_doctor = sub.add_parser("doctor", help="diagnose the installation")
   p_doctor.add_argument(
     "--quick", action="store_true", help="skip the MCP handshake check"
@@ -127,7 +123,83 @@ def build_parser() -> argparse.ArgumentParser:
   p_install.add_argument(
     "--no-verify", action="store_true", help="skip the MCP handshake check"
   )
+
+  p_serve = sub.add_parser("serve", help="run the MCP server over stdio (the default)")
+  p_serve.add_argument(
+    "--agent",
+    help="agent host launching this server; recorded in session traces",
+  )
+
+  p_http = sub.add_parser(
+    "http", help="serve MCP over Streamable HTTP (loopback, token auth)"
+  )
+  p_http.add_argument(
+    "--host", default="127.0.0.1", help="bind address (loopback default)"
+  )
+  p_http.add_argument("--port", type=int, default=8765, help="bind port")
+  p_http.add_argument(
+    "--token", help="bearer token clients must send; generated and printed when omitted"
+  )
+  p_http.add_argument("--agent", help="agent host launching this server")
+
+  p_logs = sub.add_parser(
+    "logs", help="export session traces and diagnostics to a support ZIP"
+  )
+  p_logs.add_argument("--out", default="gef-mcp-logs.zip", help="archive path to write")
+  p_logs.add_argument(
+    "--home",
+    help="gef-mcp home to collect from (default GEF_MCP_HOME or ~/.local/share/gef-mcp)",
+  )
+
+  p_hook = sub.add_parser(
+    "hook",
+    help="record an agent-session link for trace correlation (for agent hosts' hook integrations)",
+  )
+  p_hook.add_argument("--agent", required=True, help="agent host kind, e.g. claude")
+  p_hook.add_argument(
+    "--session-path", required=True, help="path of the agent transcript to correlate"
+  )
   return parser
+
+
+def _serve(args: argparse.Namespace) -> int:
+  if getattr(args, "agent", None):
+    os.environ["GEF_MCP_AGENT"] = args.agent
+  from gef_mcp.server.app import serve_stdio
+
+  serve_stdio()
+  return 0
+
+
+def _http(args: argparse.Namespace) -> int:
+  from gef_mcp.server.http_server import serve_http
+
+  serve_http(host=args.host, port=args.port, token=args.token, agent=args.agent)
+  return 0
+
+
+def _logs(args: argparse.Namespace) -> int:
+  from pathlib import Path
+
+  from gef_mcp.server.logs import build_archive
+
+  result = build_archive(out=args.out, home=Path(args.home) if args.home else None)
+  print(f"wrote {result['archive']} ({len(result['files'])} files)")
+  for name in result["files"]:
+    print(f"  {name}")
+  for item in result.get("skipped", []):
+    print(f"  skipped: {item}")
+  return 0
+
+
+def _hook(args: argparse.Namespace) -> int:
+  from pathlib import Path
+
+  from gef_mcp.server.hooks import record
+
+  path = record(agent=args.agent, session_path=args.session_path)
+  print(f"hook link written: {Path(path)}")
+  return 0
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -137,7 +209,13 @@ def main(argv: list[str] | None = None) -> int:
     return _doctor(args)
   if args.command == "install":
     return _install(parser, args)
-  return _serve()
+  if args.command == "http":
+    return _http(args)
+  if args.command == "logs":
+    return _logs(args)
+  if args.command == "hook":
+    return _hook(args)
+  return _serve(args)
 
 
 if __name__ == "__main__":

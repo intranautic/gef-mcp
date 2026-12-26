@@ -176,10 +176,10 @@ def test_cli_help_and_unknown_agent(capsys):
 
 def test_cli_serve_is_the_default(monkeypatch):
   seen = []
-  monkeypatch.setattr(cli, "_serve", lambda: seen.append(True) or 0)
+  monkeypatch.setattr(cli, "_serve", lambda args: seen.append(args) or 0)
   assert cli.main([]) == 0
   assert cli.main(["serve"]) == 0
-  assert seen == [True, True]
+  assert len(seen) == 2
 
 
 def test_cli_install_cursor_end_to_end(tmp_path, capsys):

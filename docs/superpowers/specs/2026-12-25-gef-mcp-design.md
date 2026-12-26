@@ -119,6 +119,11 @@ Evidence for each is in the appendix.
     `less=self.from_tty` to `gef_print`, and `from_tty` is false under
     `gdb.execute(..., to_string=True)`, so a remote session's pager setting never
     needs to be touched.
+17. **GEF itself is not modified.** The agent is a standalone Python module
+    loaded with GDB's `source`; it registers plain `gdb.Command` entries and
+    never edits `gef.py`, never adds a GEF subcommand and never changes GEF
+    settings on a human's session. This rules out any design that needs a new
+    `gef …` subcommand — including a yield or handshake command.
 
 ## Approaches considered
 
@@ -166,9 +171,9 @@ gef-mcp server  (Python, runs in WSL, one process)
 - **`gef_mcp.agent`** — loaded inside GDB. Owns the socket, the request queue,
   the main-thread dispatcher, event emission, and the introspection surface
   (registry walk, parser→JSON Schema, decorator→preconditions, state snapshot).
-  It **registers itself at runtime** and contributes the `gef mcp-serve` command
-  without patching `gef.py`, so there is no fork patch to carry against a
-  drifting upstream.
+  It **registers itself at runtime** as plain GDB commands (`mcp-serve`) and
+  never patches `gef.py` or adds a GEF subcommand (constraint 17), so there is no
+  fork patch to carry against a drifting upstream.
 - **`gef_mcp.server`** — MCP server. Session manager, catalog, adapters, policy,
   output shaping, discoverability layer.
 - **`gef_mcp.provision`** — bootstraps and pins the managed GEF instance (clone,
@@ -231,15 +236,15 @@ and log every connection.
   with `gdb -nx` plus a generated init, a redirected `GEF_RC` and a private
   `TMPDIR`, and points the agent at a private socket. One process per session.
   See *Managed GEF instance and isolation*.
-- **Remote session**: the human runs a contributed GEF command (e.g.
-  `gef mcp-serve`) or sources the agent in their own GDB — typically in tmux,
-  next to `gef tmux-setup`. The server connects to that socket. Attaching must
-  never take over the human's terminal: no output written to their tty beyond
-  what GEF itself prints, no changes to their GEF settings beyond what the
-  session explicitly declares, and a clean detach that leaves the session usable.
-- **Discovery is explicit, never scanned.** The human runs `gef mcp-serve`,
-  which prints a socket path and a one-time token; both are handed to the
-  session. The server never scans for listening agents and never auto-attaches.
+- **Remote session**: the human loads the agent into their own GDB —
+  `source <path>/gef_mcp_agent.py`, then `mcp-serve` — typically in tmux, next to
+  `gef tmux-setup`. No GEF change is involved (constraint 17). The server
+  connects to that socket. Agent-initiated commands capture their output, so
+  nothing is written to the human's tty beyond what GEF itself prints; no GEF
+  settings are changed, and a clean detach leaves the session usable.
+- **Discovery is explicit, never scanned.** The human runs `mcp-serve`, which
+  prints a socket path and a one-time token; both are handed to the session. The
+  server never scans for listening agents and never auto-attaches.
 - **Session selection.** Every tool takes an optional `session` argument, and the
   server keeps a current-session pointer (set on creation, changed by
   `gef_session_use`), so a single-session client never has to pass one.
@@ -305,6 +310,31 @@ result is ambiguous about its source.
 The fork's `install-*.sh` scripts are never executed (constraint 13). GEF
 commands that fetch from the network or run a shell are policy-gated
 (constraint 15), not merely documented.
+
+## Interference policy for human-owned sessions
+
+Free interleaving: the agent may act on a human-owned GDB at any time.
+
+- The agent may run commands while the human is typing, or while a command the
+  human started is still in flight. Requests are marshalled onto GDB's main
+  thread through `gdb.post_event`, which the event loop services both at the
+  prompt and during a blocking run (constraint 5).
+- The agent may cancel an in-flight operation by signalling the GDB process with
+  `SIGINT` (constraint 7). On a human-owned session this interrupts whatever the
+  human was doing and makes GEF print a full context pane to their terminal.
+  That is accepted behaviour, not a defect.
+- There is no yield or handshake command, because GEF cannot be modified to add
+  one (constraint 17). The agent cannot ask for the keyboard, and does not try.
+- Agent-initiated commands capture their own output, so the agent writes nothing
+  to the human's terminal; GEF's own output — context panes, warnings, stop
+  messages — still appears there.
+- Interleaving is not permission. Mutating calls still need their per-call
+  opt-in, and `process-control` and `host` still need a session-level capability
+  granted out-of-band.
+- Because there is no interlock, every response envelope reports what the agent
+  did to the session — an operation it cancelled, a command the human had in
+  flight — so the model can account for it rather than silently disturbing the
+  session.
 
 ## Tool surface
 
@@ -428,7 +458,7 @@ kill, kill-threads), `host` (shell escapes, network fetches such as
   `process-control` and `host` require a session-level capability.
 - **Capabilities are granted out-of-band, never by the model.** They come from
   server configuration at startup (CLI/env) and, for remote sessions, from the
-  handshake the human performs when running `gef mcp-serve`. No tool raises a
+  handshake the human performs when running `mcp-serve`. No tool raises a
   capability; a call that needs one it lacks fails with a teaching error naming
   what would grant it. This is what keeps "zero mutating calls without explicit
   opt-in" testable.
@@ -468,8 +498,19 @@ kill, kill-threads), `host` (shell escapes, network fetches such as
 - Bridge authentication as described above; refuse to serve without a token.
 - Isolation is a safety property, not a convenience: owned sessions never read
   or write the user's `~/.gdbinit`, `~/.gef.rc`, `~/.gef/` or `/tmp/gef`.
+- Cancellation on a human-owned session is permitted and process-wide: it can
+  interrupt the human's own command. See *Interference policy for human-owned
+  sessions*.
 
 ## Kernel / QEMU-system specifics
+
+- **Attach-only: the MCP does not boot or orchestrate QEMU.** The human boots
+  QEMU with a gdbstub, or runs kgdb over serial, exactly as they do today; an
+  owned session attaches with `target remote` (or connects to the existing stub)
+  and the full `06-*` suite becomes available. Booting, kernel cmdline
+  selection, console wiring and teardown are out of scope. The session layer
+  keeps a seam for it — a target-launch step that is a no-op today — so
+  orchestration could be added later without reshaping the tools.
 
 - **Target profile detection** from GEF's own mode helpers (userspace,
   qemu-user, qemu-system, kgdb, vmware, wine) plus arch and kernel context; the
@@ -495,6 +536,8 @@ kill, kill-threads), `host` (shell escapes, network fetches such as
 - Test strategy: golden tests against a small sample binary, a fake-agent
   harness for protocol and policy tests, an isolation test that snapshots the
   user's GEF paths around a session, and a kernel-session smoke test.
+- How the agent is installed and loaded into a human's GDB (path, the `source`
+  line, packaging).
 - User-facing docs.
 
 ## Success criteria
@@ -510,8 +553,9 @@ kill, kill-threads), `host` (shell escapes, network fetches such as
   `~/.gef/` and `/tmp/gef` byte-identical, and runs GEF from the managed clone at
   the pinned commit.
 - **Budget**: every tool respects its default cap and paginates.
-- **Kernel**: a QEMU-system/kgdb session can run `gef_kernel_recon` and
-  `gef_address_translate` end to end.
+- **Kernel**: an owned session attached to a QEMU-system gdbstub or a kgdb
+  target can run `gef_kernel_recon` and `gef_address_translate` end to end,
+  without the MCP booting anything.
 
 ## Appendix — verification performed
 

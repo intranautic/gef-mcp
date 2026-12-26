@@ -175,12 +175,27 @@ def session_env(instance: GefInstance, session_id: str) -> dict[str, str]:
     return {"GEF_RC": str(rc), "TMPDIR": str(tmp), "NO_COLOR": "1"}
 
 
+def session_socket_path(instance: GefInstance, session_id: str) -> Path:
+    return instance.root / "tmp" / session_id / "agent.sock"
+
+
+def session_token_path(instance: GefInstance, session_id: str) -> Path:
+    return instance.root / "tmp" / session_id / "agent.token"
+
+
 def write_session_init(instance: GefInstance, session_id: str, agent_path: Path) -> Path:
-    """Write the GDB init file for one owned session and return its path."""
+    """Write the GDB init file for one owned session and return its path.
+
+    The init loads the managed GEF, sources the agent, starts the bridge and
+    leaves the socket and token where the server expects them. The session tmp
+    directory is mode 0700, so the token is unreachable by other users.
+    """
     init_dir = instance.root / "init"
     init_dir.mkdir(parents=True, exist_ok=True)
     path = init_dir / f"{session_id}.gdb"
     agent_path = Path(agent_path)
+    socket_path = session_socket_path(instance, session_id)
+    token_path = session_token_path(instance, session_id)
 
     lines = [
         f"# managed GEF instance: {instance.gef_path} (commit {instance.commit})",
@@ -191,6 +206,10 @@ def write_session_init(instance: GefInstance, session_id: str, agent_path: Path)
         "python Gef.main()",
         f"python import sys; sys.path.insert(0, {str(agent_path.parent)!r})",
         f"source {agent_path}",
+        "python from gef_mcp.agent import loader",
+        f"python _gef_mcp_sock, _gef_mcp_token = loader.serve({str(socket_path)!r}, None)",
+        f"python open({str(token_path)!r}, 'w').write(_gef_mcp_token)",
+        f"python __import__('os').chmod({str(token_path)!r}, 0o600)",
         "gef config context.enable False",
         "gef config gef.disable_color True",
         "gef config gef.always_no_pager True",

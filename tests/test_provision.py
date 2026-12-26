@@ -75,6 +75,18 @@ def test_stale_lockfile_is_reported_not_fatal(tmp_path):
     assert "lock" in str(exc.value).lower()
 
 
+def test_session_init_starts_the_agent_and_writes_a_private_token(tmp_path):
+    src = make_source_repo(tmp_path)
+    home = tmp_path / "home"
+    inst = provision.ensure_instance(home, repo_url=str(src), runner=_no_venv_runner)
+    init = provision.write_session_init(inst, "s1", tmp_path / "agent.py")
+    text = init.read_text()
+    assert "loader.serve" in text
+    assert str(home / "tmp" / "s1" / "agent.sock") in text
+    assert str(home / "tmp" / "s1" / "agent.token") in text
+    assert "0o600" in text
+
+
 def test_dependency_install_is_per_package_and_recorded(tmp_path):
     """One unbuildable package must not cost us the others."""
     src = make_source_repo(tmp_path)

@@ -25,6 +25,8 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-latest
+    outputs:
+      on_pypi: ${{ steps.on_pypi.outputs.already_published }}
     steps:
       - uses: actions/checkout@v4
       - name: Install uv (with Python 3.14, matching requires-python)

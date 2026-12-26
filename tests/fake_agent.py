@@ -26,13 +26,16 @@ DEFAULT_RESPONSES = {
 class FakeAgent:
     """Answers the agent protocol from a scripted table."""
 
-    def __init__(self, socket_path=None, token="tok", responses=None, push_events=()):
+    def __init__(self, socket_path=None, token="tok", responses=None, push_events=(),
+                 entries=None, state=None):
         if socket_path is None:
             socket_path = os.path.join(tempfile.mkdtemp(prefix="fake-agent-"), "agent.sock")
         self.path = socket_path
         self.token = token
         self.responses = responses or {}
         self.push_events = list(push_events)
+        self.entries = list(entries) if entries is not None else []
+        self.state = dict(state) if state is not None else dict(DEFAULT_RESPONSES["state"])
         self._listener = None
         self._thread = None
         self._stop = threading.Event()
@@ -40,6 +43,10 @@ class FakeAgent:
     def _payload_for(self, method):
         if method in self.responses:
             return self.responses[method]
+        if method == "introspect":
+            return {"entries": self.entries}
+        if method == "state":
+            return self.state
         return DEFAULT_RESPONSES.get(method, {"ok": True, "output": "fake output"})
 
     def start(self):
@@ -92,7 +99,7 @@ class FakeAgent:
                         conn.sendall(encode_frame(event_frame(event["kind"], event.get("data", {}))))
                     payload = self._payload_for(message.get("method"))
                     request_id = str(message.get("id", ""))
-                    if "error" in payload:
+                    if payload.get("error"):
                         err = payload["error"]
                         conn.sendall(encode_frame(error_frame(
                             request_id, err.get("code", "error"),

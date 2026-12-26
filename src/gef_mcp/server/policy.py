@@ -21,63 +21,63 @@ HOST = "host"
 
 
 class PolicyError(Exception):
-    def __init__(self, code: str, message: str) -> None:
-        super().__init__(message)
-        self.code = code
-        self.message = message
+  def __init__(self, code: str, message: str) -> None:
+    super().__init__(message)
+    self.code = code
+    self.message = message
 
 
 def _word(marker: str) -> re.Pattern:
-    """Match a marker as a whole word, treating _ and alphanumerics as word chars."""
-    return re.compile(rf"(?<![a-z0-9_]){re.escape(marker)}(?![a-z0-9_])")
+  """Match a marker as a whole word, treating _ and alphanumerics as word chars."""
+  return re.compile(rf"(?<![a-z0-9_]){re.escape(marker)}(?![a-z0-9_])")
 
 
 _HOST_PATTERNS = [
-    _word("shell"),
-    _word("install"),
-    _word("tmux"),
-    # covers --load-v8-gdbinit and any other external gdbinit fetch
-    re.compile(r"gdbinit"),
+  _word("shell"),
+  _word("install"),
+  _word("tmux"),
+  # covers --load-v8-gdbinit and any other external gdbinit fetch
+  re.compile(r"gdbinit"),
 ]
 
 _PROCESS_PATTERNS = [
-    _word("run"),
-    _word("attach"),
-    _word("detach"),
-    _word("kill"),
-    _word("start"),
+  _word("run"),
+  _word("attach"),
+  _word("detach"),
+  _word("kill"),
+  _word("start"),
 ]
 
 _FS_PATTERNS = [
-    _word("dump"),
-    _word("save"),
-    re.compile(r"(?<![a-z0-9_-])-o(?![a-z0-9_-])"),
-    re.compile(r"--output"),
-    re.compile(r"output-dir"),
+  _word("dump"),
+  _word("save"),
+  re.compile(r"(?<![a-z0-9_-])-o(?![a-z0-9_-])"),
+  re.compile(r"--output"),
+  re.compile(r"output-dir"),
 ]
 
 _MUTATE_PATTERNS = [
-    _word("patch"),
-    _word("write"),
-    _word("set"),
-    _word("mprotect"),
-    _word("mmap"),
-    _word("munmap"),
-    _word("call"),
-    _word("insert"),
-    _word("hook"),
-    _word("hijack"),
-    _word("memset"),
-    _word("nop"),
-    _word("restore"),
-    _word("jump"),
+  _word("patch"),
+  _word("write"),
+  _word("set"),
+  _word("mprotect"),
+  _word("mmap"),
+  _word("munmap"),
+  _word("call"),
+  _word("insert"),
+  _word("hook"),
+  _word("hijack"),
+  _word("memset"),
+  _word("nop"),
+  _word("restore"),
+  _word("jump"),
 ]
 
 _ORDERED = (
-    (HOST, _HOST_PATTERNS),
-    (PROCESS, _PROCESS_PATTERNS),
-    (FS_WRITE, _FS_PATTERNS),
-    (MUTATE, _MUTATE_PATTERNS),
+  (HOST, _HOST_PATTERNS),
+  (PROCESS, _PROCESS_PATTERNS),
+  (FS_WRITE, _FS_PATTERNS),
+  (MUTATE, _MUTATE_PATTERNS),
 )
 
 # Curated overrides for commands whose danger is not visible in their name or
@@ -85,152 +85,210 @@ _ORDERED = (
 # `ropper` shells out, so these are pinned explicitly and the verdict is
 # exposed on every catalog entry.
 _OVERRIDES = {
-    "stub": MUTATE,
-    "load-file": MUTATE,
-    "kmod-load": HOST,
-    "ropper": HOST,
-    "rp": HOST,
-    "saveo": FS_WRITE,
-    "vmlinux-to-elf-apply": FS_WRITE,
-    "dump-image": FS_WRITE,
-    "heap dump-image": FS_WRITE,
-    "proc-dump": FS_WRITE,
-    "highmem-dump": FS_WRITE,
+  "stub": MUTATE,
+  "load-file": MUTATE,
+  "kmod-load": HOST,
+  "ropper": HOST,
+  "rp": HOST,
+  "saveo": FS_WRITE,
+  "vmlinux-to-elf-apply": FS_WRITE,
+  "dump-image": FS_WRITE,
+  "heap dump-image": FS_WRITE,
+  "proc-dump": FS_WRITE,
+  "highmem-dump": FS_WRITE,
 }
 
 _OVERRIDE_KEYS = sorted(_OVERRIDES, key=len, reverse=True)
 
 
 def _override_for(name: str) -> str | None:
-    lowered = (name or "").strip().lower()
-    for key in _OVERRIDE_KEYS:
-        if lowered == key or lowered.startswith(key + " "):
-            return _OVERRIDES[key]
-    return None
+  lowered = (name or "").strip().lower()
+  for key in _OVERRIDE_KEYS:
+    if lowered == key or lowered.startswith(key + " "):
+      return _OVERRIDES[key]
+  return None
 
 
 def classify_gef_command(name: str, syntax: str = "", doc: str = "") -> str:
-    """Classify a GEF command from its name and syntax.
+  """Classify a GEF command from its name and syntax.
 
-    ``doc`` is accepted for interface symmetry and intentionally ignored.
-    """
-    override = _override_for(name)
-    if override is not None:
-        return override
+  ``doc`` is accepted for interface symmetry and intentionally ignored.
+  """
+  override = _override_for(name)
+  if override is not None:
+    return override
 
-    text = f"{name} {syntax}".lower()
-    for classification, patterns in _ORDERED:
-        if any(pattern.search(text) for pattern in patterns):
-            return classification
-    return READ
+  text = f"{name} {syntax}".lower()
+  for classification, patterns in _ORDERED:
+    if any(pattern.search(text) for pattern in patterns):
+      return classification
+  return READ
 
 
 _VERB = re.compile(r"^\s*([a-zA-Z][a-zA-Z-]*)")
 
-GDB_READ_VERBS = frozenset({
-    "x", "print", "p", "info", "disassemble", "bt", "backtrace",
-    "frame", "thread", "ptype", "list", "display", "whatis",
+GDB_READ_VERBS = frozenset(
+  {
+    "x",
+    "print",
+    "p",
+    "info",
+    "disassemble",
+    "bt",
+    "backtrace",
+    "frame",
+    "thread",
+    "ptype",
+    "list",
+    "display",
+    "whatis",
     # debugger session state is not mutation: breakpoints and frame selection
-    "break", "tbreak", "rbreak", "delete", "clear", "enable", "disable",
-    "condition", "watch", "up", "down", "select-frame",
-})
-GDB_PROCESS_VERBS = frozenset({
-    "until", "step", "stepi", "next", "nexti", "continue", "run",
-    "attach", "detach", "kill", "finish", "advance", "return", "target",
-})
+    "break",
+    "tbreak",
+    "rbreak",
+    "delete",
+    "clear",
+    "enable",
+    "disable",
+    "condition",
+    "watch",
+    "up",
+    "down",
+    "select-frame",
+  }
+)
+GDB_PROCESS_VERBS = frozenset(
+  {
+    "until",
+    "step",
+    "stepi",
+    "next",
+    "nexti",
+    "continue",
+    "run",
+    "attach",
+    "detach",
+    "kill",
+    "finish",
+    "advance",
+    "return",
+    "target",
+  }
+)
 GDB_MUTATE_VERBS = frozenset({"call", "jump", "set"})
 GDB_HOST_VERBS = frozenset({"python", "shell", "source", "dump", "define", "eval"})
 
 # GDB accepts abbreviations; denying `b main` while allowing `break main` would
 # read as arbitrary to a model, so the common ones resolve to their full verb.
 _GDB_ABBREVIATIONS = {
-    "c": "continue", "b": "break", "tb": "tbreak", "att": "attach",
-    "n": "next", "s": "step", "si": "stepi", "ni": "nexti", "fin": "finish",
-    "r": "run", "k": "kill", "d": "delete", "disas": "disassemble",
-    "f": "frame", "l": "list",
+  "c": "continue",
+  "b": "break",
+  "tb": "tbreak",
+  "att": "attach",
+  "n": "next",
+  "s": "step",
+  "si": "stepi",
+  "ni": "nexti",
+  "fin": "finish",
+  "r": "run",
+  "k": "kill",
+  "d": "delete",
+  "disas": "disassemble",
+  "f": "frame",
+  "l": "list",
 }
 
-GEF_READ_SUBCOMMANDS = frozenset({
-    "help", "status", "version", "arch-list", "avail-comm-list",
-    "pyobj-list", "missing", "dump-commands",
-})
+GEF_READ_SUBCOMMANDS = frozenset(
+  {
+    "help",
+    "status",
+    "version",
+    "arch-list",
+    "avail-comm-list",
+    "pyobj-list",
+    "missing",
+    "dump-commands",
+  }
+)
 
 
 def classify_gdb_command(command: str) -> str | None:
-    """Classify a raw GDB command line; ``None`` means denied as unrecognised."""
-    match = _VERB.match(command or "")
-    if not match:
-        return None
-    verb = _GDB_ABBREVIATIONS.get(match.group(1).lower(), match.group(1).lower())
-
-    if verb == "gef":
-        parts = (command or "").split()
-        sub = parts[1].lower() if len(parts) > 1 else ""
-        if sub in GEF_READ_SUBCOMMANDS:
-            return READ
-        if sub == "config":
-            return HOST
-        return None
-
-    if verb in ("print", "p"):
-        # `print foo()` calls code in the inferior, which is a target mutation
-        # whatever the verb looks like.
-        parts = (command or "").split(None, 1)
-        expression = parts[1] if len(parts) > 1 else ""
-        return MUTATE if "(" in expression else READ
-
-    if verb in GDB_READ_VERBS:
-        return READ
-    if verb in GDB_HOST_VERBS:
-        return HOST
-    if verb in GDB_MUTATE_VERBS:
-        return MUTATE
-    if verb in GDB_PROCESS_VERBS:
-        return PROCESS
+  """Classify a raw GDB command line; ``None`` means denied as unrecognised."""
+  match = _VERB.match(command or "")
+  if not match:
     return None
+  verb = _GDB_ABBREVIATIONS.get(match.group(1).lower(), match.group(1).lower())
+
+  if verb == "gef":
+    parts = (command or "").split()
+    sub = parts[1].lower() if len(parts) > 1 else ""
+    if sub in GEF_READ_SUBCOMMANDS:
+      return READ
+    if sub == "config":
+      return HOST
+    return None
+
+  if verb in ("print", "p"):
+    # `print foo()` calls code in the inferior, which is a target mutation
+    # whatever the verb looks like.
+    parts = (command or "").split(None, 1)
+    expression = parts[1] if len(parts) > 1 else ""
+    return MUTATE if "(" in expression else READ
+
+  if verb in GDB_READ_VERBS:
+    return READ
+  if verb in GDB_HOST_VERBS:
+    return HOST
+  if verb in GDB_MUTATE_VERBS:
+    return MUTATE
+  if verb in GDB_PROCESS_VERBS:
+    return PROCESS
+  return None
 
 
 def check(classification: str, *, granted: Iterable[str], allow_mutation: bool) -> None:
-    """Raise ``PolicyError`` unless this call is permitted."""
-    capabilities = frozenset(granted)
+  """Raise ``PolicyError`` unless this call is permitted."""
+  capabilities = frozenset(granted)
 
-    if classification == READ:
-        return
+  if classification == READ:
+    return
 
-    if classification in (MUTATE, FS_WRITE, PROCESS):
-        if not allow_mutation:
-            raise PolicyError(
-                classification,
-                f"{classification} requires allow_mutation=True on the call",
-            )
-        if classification not in capabilities:
-            raise PolicyError(
-                classification,
-                f"{classification} requires the {classification} capability on the session",
-            )
-        return
+  if classification in (MUTATE, FS_WRITE, PROCESS):
+    if not allow_mutation:
+      raise PolicyError(
+        classification,
+        f"{classification} requires allow_mutation=True on the call",
+      )
+    if classification not in capabilities:
+      raise PolicyError(
+        classification,
+        f"{classification} requires the {classification} capability on the session",
+      )
+    return
 
-    if classification == HOST:
-        if HOST not in capabilities:
-            raise PolicyError(HOST, "host requires the host capability on the session")
-        return
+  if classification == HOST:
+    if HOST not in capabilities:
+      raise PolicyError(HOST, "host requires the host capability on the session")
+    return
 
-    raise PolicyError(classification, f"unrecognised classification: {classification}")
+  raise PolicyError(classification, f"unrecognised classification: {classification}")
 
 
 class AuditLog:
-    """Bounded in-memory record of every non-read call."""
+  """Bounded in-memory record of every non-read call."""
 
-    def __init__(self, maxlen: int = 1000) -> None:
-        self._entries: deque = deque(maxlen=maxlen)
+  def __init__(self, maxlen: int = 1000) -> None:
+    self._entries: deque = deque(maxlen=maxlen)
 
-    def record(self, session_id: str, tool: str, arguments: dict, outcome: str) -> None:
-        self._entries.append({
-            "session": session_id,
-            "tool": tool,
-            "arguments": arguments,
-            "outcome": outcome,
-        })
+  def record(self, session_id: str, tool: str, arguments: dict, outcome: str) -> None:
+    self._entries.append(
+      {
+        "session": session_id,
+        "tool": tool,
+        "arguments": arguments,
+        "outcome": outcome,
+      }
+    )
 
-    def entries(self) -> list[dict]:
-        return list(self._entries)
+  def entries(self) -> list[dict]:
+    return list(self._entries)

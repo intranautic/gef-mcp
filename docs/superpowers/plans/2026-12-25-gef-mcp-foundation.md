@@ -53,44 +53,77 @@ These are the conditions the spec implies but that no happy-path test would catc
 
 ```python
 # tests/test_protocol.py
-from gef_mcp.protocol import (FrameReader, encode_frame, hello_frame, request_frame,
-                              response_frame, error_frame, event_frame, auth_frame,
-                              PROTOCOL_VERSION)
+from gef_mcp.protocol import (
+  FrameReader,
+  encode_frame,
+  hello_frame,
+  request_frame,
+  response_frame,
+  error_frame,
+  event_frame,
+  auth_frame,
+  PROTOCOL_VERSION,
+)
+
 
 def test_roundtrip_single_frame():
-    frame = encode_frame(request_frame("r1", "command", {"command": "heap chunks"}))
-    assert FrameReader().feed(frame) == [{"type": "request", "id": "r1",
-                                          "method": "command",
-                                          "params": {"command": "heap chunks"}}]
+  frame = encode_frame(request_frame("r1", "command", {"command": "heap chunks"}))
+  assert FrameReader().feed(frame) == [
+    {
+      "type": "request",
+      "id": "r1",
+      "method": "command",
+      "params": {"command": "heap chunks"},
+    }
+  ]
+
 
 def test_partial_and_multiple_frames():
-    a = encode_frame(event_frame("stop", {"reason": "SIGINT"}))
-    b = encode_frame(response_frame("r2", {"output": "ok"}))
-    reader = FrameReader()
-    assert reader.feed(a[:5]) == []
-    assert reader.feed(a[5:] + b) == [{"type": "event", "kind": "stop",
-                                       "data": {"reason": "SIGINT"}},
-                                      {"type": "response", "id": "r2", "ok": True,
-                                       "result": {"output": "ok"}, "error": None}]
+  a = encode_frame(event_frame("stop", {"reason": "SIGINT"}))
+  b = encode_frame(response_frame("r2", {"output": "ok"}))
+  reader = FrameReader()
+  assert reader.feed(a[:5]) == []
+  assert reader.feed(a[5:] + b) == [
+    {"type": "event", "kind": "stop", "data": {"reason": "SIGINT"}},
+    {
+      "type": "response",
+      "id": "r2",
+      "ok": True,
+      "result": {"output": "ok"},
+      "error": None,
+    },
+  ]
+
 
 def test_hello_and_auth_carry_protocol_version():
-    assert hello_frame({"gef_commit": "abc"})["protocol"] == PROTOCOL_VERSION
-    assert auth_frame("t0ken") == {"type": "auth", "token": "t0ken"}
+  assert hello_frame({"gef_commit": "abc"})["protocol"] == PROTOCOL_VERSION
+  assert auth_frame("t0ken") == {"type": "auth", "token": "t0ken"}
+
 
 def test_error_frame_shape():
-    assert error_frame("r3", "precondition", "needs running target", {"requires_running": True}) == {
-        "type": "response", "id": "r3", "ok": False, "result": None,
-        "error": {"code": "precondition", "message": "needs running target",
-                  "detail": {"requires_running": True}}}
+  assert error_frame(
+    "r3", "precondition", "needs running target", {"requires_running": True}
+  ) == {
+    "type": "response",
+    "id": "r3",
+    "ok": False,
+    "result": None,
+    "error": {
+      "code": "precondition",
+      "message": "needs running target",
+      "detail": {"requires_running": True},
+    },
+  }
+
 
 def test_oversized_length_is_rejected():
-    reader = FrameReader(max_frame_bytes=64)
-    try:
-        reader.feed((1 << 20).to_bytes(4, "big"))
-    except ValueError as exc:
-        assert "frame too large" in str(exc)
-    else:
-        raise AssertionError("expected ValueError")
+  reader = FrameReader(max_frame_bytes=64)
+  try:
+    reader.feed((1 << 20).to_bytes(4, "big"))
+  except ValueError as exc:
+    assert "frame too large" in str(exc)
+  else:
+    raise AssertionError("expected ValueError")
 ```
 
 - [ ] **Step 2: Run the test to verify it fails**
@@ -139,75 +172,121 @@ import pytest
 from gef_mcp.agent.bridge import Bridge, BridgeError
 from gef_mcp.protocol import FrameReader, encode_frame, auth_frame, request_frame
 
+
 class MainThread:
-    """Stands in for gdb.post_event: a queue a 'main thread' drains."""
-    def __init__(self): self.q = queue.Queue()
-    def __call__(self, fn): self.q.put(fn)
-    def drain(self, timeout=2.0):
-        fn = self.q.get(timeout=timeout); fn()
+  """Stands in for gdb.post_event: a queue a 'main thread' drains."""
+
+  def __init__(self):
+    self.q = queue.Queue()
+
+  def __call__(self, fn):
+    self.q.put(fn)
+
+  def drain(self, timeout=2.0):
+    fn = self.q.get(timeout=timeout)
+    fn()
+
 
 def start_bridge(handler, **kw):
-    main = MainThread()
-    path = f"/tmp/gef-mcp-test-{time.monotonic_ns()}.sock"
-    bridge = Bridge(path, "secret", executor=main, handler=handler, **kw)
-    bridge.start()
-    return bridge, main, path
+  main = MainThread()
+  path = f"/tmp/gef-mcp-test-{time.monotonic_ns()}.sock"
+  bridge = Bridge(path, "secret", executor=main, handler=handler, **kw)
+  bridge.start()
+  return bridge, main, path
+
 
 def call(path, token, method, params, read_timeout=5.0):
-    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM); s.settimeout(read_timeout)
-    s.connect(path); s.sendall(encode_frame(auth_frame(token)))
-    s.sendall(encode_frame(request_frame("r1", method, params)))
-    reader = FrameReader(); frames = []
-    while not frames:
-        frames = reader.feed(s.recv(65536))
-    s.close(); return frames[0]
+  s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+  s.settimeout(read_timeout)
+  s.connect(path)
+  s.sendall(encode_frame(auth_frame(token)))
+  s.sendall(encode_frame(request_frame("r1", method, params)))
+  reader = FrameReader()
+  frames = []
+  while not frames:
+    frames = reader.feed(s.recv(65536))
+  s.close()
+  return frames[0]
+
 
 def test_request_is_handled_on_the_main_thread():
-    seen = {}
-    def handler(method, params):
-        seen["thread"] = threading.current_thread().name
-        return {"echo": params["command"]}
-    bridge, main, path = start_bridge(handler)
-    result = {}
-    t = threading.Thread(target=lambda: result.update(call(path, "secret", "command", {"command": "vmmap"})))
-    t.start(); main.drain(); t.join(5)
-    bridge.stop()
-    assert result["ok"] is True and result["result"] == {"echo": "vmmap"}
-    assert seen["thread"] != t.name          # handler ran on the draining thread, not the socket thread
+  seen = {}
+
+  def handler(method, params):
+    seen["thread"] = threading.current_thread().name
+    return {"echo": params["command"]}
+
+  bridge, main, path = start_bridge(handler)
+  result = {}
+  t = threading.Thread(
+    target=lambda: result.update(call(path, "secret", "command", {"command": "vmmap"}))
+  )
+  t.start()
+  main.drain()
+  t.join(5)
+  bridge.stop()
+  assert result["ok"] is True and result["result"] == {"echo": "vmmap"}
+  assert (
+    seen["thread"] != t.name
+  )  # handler ran on the draining thread, not the socket thread
+
 
 def test_unauthenticated_connection_is_refused():
-    bridge, main, path = start_bridge(lambda m, p: {"ok": True})
-    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM); s.settimeout(5)
-    s.connect(path); s.sendall(encode_frame(auth_frame("wrong")))
-    data = s.recv(65536); s.close(); bridge.stop()
-    assert b"auth" in data.lower() or data == b""   # refused: error frame or closed
+  bridge, main, path = start_bridge(lambda m, p: {"ok": True})
+  s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+  s.settimeout(5)
+  s.connect(path)
+  s.sendall(encode_frame(auth_frame("wrong")))
+  data = s.recv(65536)
+  s.close()
+  bridge.stop()
+  assert b"auth" in data.lower() or data == b""  # refused: error frame or closed
+
 
 def test_handler_error_becomes_an_error_frame():
-    def handler(method, params):
-        raise BridgeError("precondition", "needs a running target", {"requires_running": True})
-    bridge, main, path = start_bridge(handler)
-    result = {}
-    t = threading.Thread(target=lambda: result.update(call(path, "secret", "command", {"command": "heap chunks"})))
-    t.start(); main.drain(); t.join(5); bridge.stop()
-    assert result["ok"] is False
-    assert result["error"]["code"] == "precondition"
-    assert result["error"]["detail"] == {"requires_running": True}
+  def handler(method, params):
+    raise BridgeError(
+      "precondition", "needs a running target", {"requires_running": True}
+    )
+
+  bridge, main, path = start_bridge(handler)
+  result = {}
+  t = threading.Thread(
+    target=lambda: result.update(
+      call(path, "secret", "command", {"command": "heap chunks"})
+    )
+  )
+  t.start()
+  main.drain()
+  t.join(5)
+  bridge.stop()
+  assert result["ok"] is False
+  assert result["error"]["code"] == "precondition"
+  assert result["error"]["detail"] == {"requires_running": True}
+
 
 def test_command_timeout_cancels_and_reports():
-    cancelled = threading.Event()
-    gate = threading.Event()
-    def handler(method, params):
-        gate.wait(5)                      # simulates a command that never returns
-        return {"output": "late"}
-    bridge, main, path = start_bridge(handler, on_cancel=cancelled.set)
-    result = {}
-    t = threading.Thread(target=lambda: result.update(
-        call(path, "secret", "command", {"command": "kwalk rbtree", "timeout": 0.3})))
-    t.start()
-    main.drain()                          # handler is now blocked on the main thread
-    t.join(6); bridge.stop(); gate.set()
-    assert cancelled.is_set()
-    assert result["ok"] is False and result["error"]["code"] == "timeout"
+  cancelled = threading.Event()
+  gate = threading.Event()
+
+  def handler(method, params):
+    gate.wait(5)  # simulates a command that never returns
+    return {"output": "late"}
+
+  bridge, main, path = start_bridge(handler, on_cancel=cancelled.set)
+  result = {}
+  t = threading.Thread(
+    target=lambda: result.update(
+      call(path, "secret", "command", {"command": "kwalk rbtree", "timeout": 0.3})
+    )
+  )
+  t.start()
+  main.drain()  # handler is now blocked on the main thread
+  t.join(6)
+  bridge.stop()
+  gate.set()
+  assert cancelled.is_set()
+  assert result["ok"] is False and result["error"]["code"] == "timeout"
 ```
 
 - [ ] **Step 2: Run the test to verify it fails**
@@ -259,65 +338,79 @@ git commit -m "feat(agent): authenticated socket bridge with main-thread dispatc
 ```python
 # tests/test_introspect.py
 import argparse
-from gef_mcp.agent.introspect import build_catalog, parser_to_schema, decode_preconditions
+from gef_mcp.agent.introspect import (
+  build_catalog,
+  parser_to_schema,
+  decode_preconditions,
+)
+
 
 class FakeCommand:
-    _cmdline_ = "heap chunks"
-    _category_ = "05-a. Heap - Glibc"
-    _example_ = "heap chunks\nheap chunks -a 0x1000"
-    _note_ = "tcache annotations"
-    _aliases_ = ["chunks"]
-    __doc__ = "Show heap chunks.\n\nLong body."
-    def __init__(self):
-        self.parser = argparse.ArgumentParser(prog="heap chunks")
-        self.parser.add_argument("location", nargs="?")
-        self.parser.add_argument("-a", "--arena-addr", type=int)
-        self.parser.add_argument("--no-pager", action="store_true")
-    def do_invoke(self, args): pass
-    do_invoke.gef_decorators = [
-        ("Decorator.only_if_gdb_running", ()),
-        ("Decorator.exclude_specific_gdb_mode", ("qemu-system", "kgdb")),
-        ("Decorator.require_arch_set", ()),
-        ("ModuleLoader.load_capstone", ()),
-    ]
+  _cmdline_ = "heap chunks"
+  _category_ = "05-a. Heap - Glibc"
+  _example_ = "heap chunks\nheap chunks -a 0x1000"
+  _note_ = "tcache annotations"
+  _aliases_ = ["chunks"]
+  __doc__ = "Show heap chunks.\n\nLong body."
+
+  def __init__(self):
+    self.parser = argparse.ArgumentParser(prog="heap chunks")
+    self.parser.add_argument("location", nargs="?")
+    self.parser.add_argument("-a", "--arena-addr", type=int)
+    self.parser.add_argument("--no-pager", action="store_true")
+
+  def do_invoke(self, args):
+    pass
+
+  do_invoke.gef_decorators = [
+    ("Decorator.only_if_gdb_running", ()),
+    ("Decorator.exclude_specific_gdb_mode", ("qemu-system", "kgdb")),
+    ("Decorator.require_arch_set", ()),
+    ("ModuleLoader.load_capstone", ()),
+  ]
+
 
 class BareCommand:
-    _cmdline_ = "mystery"
-    __doc__ = None
+  _cmdline_ = "mystery"
+  __doc__ = None
+
 
 def test_entry_carries_metadata_schema_and_preconditions():
-    entry = build_catalog({"heap chunks": FakeCommand()})[0]
-    assert entry["name"] == "heap chunks"
-    assert entry["aliases"] == ["chunks"]
-    assert entry["category"] == "05-a. Heap - Glibc"
-    assert entry["summary"] == "Show heap chunks."
-    assert entry["example"].startswith("heap chunks")
-    assert entry["note"] == "tcache annotations"
-    assert entry["preconditions"]["requires_running"] is True
-    assert entry["preconditions"]["excluded_modes"] == ["qemu-system", "kgdb"]
-    assert entry["preconditions"]["requires_arch_set"] is True
-    assert entry["preconditions"]["modules"] == ["capstone"]
-    assert entry["preconditions"]["timeout"] is None
+  entry = build_catalog({"heap chunks": FakeCommand()})[0]
+  assert entry["name"] == "heap chunks"
+  assert entry["aliases"] == ["chunks"]
+  assert entry["category"] == "05-a. Heap - Glibc"
+  assert entry["summary"] == "Show heap chunks."
+  assert entry["example"].startswith("heap chunks")
+  assert entry["note"] == "tcache annotations"
+  assert entry["preconditions"]["requires_running"] is True
+  assert entry["preconditions"]["excluded_modes"] == ["qemu-system", "kgdb"]
+  assert entry["preconditions"]["requires_arch_set"] is True
+  assert entry["preconditions"]["modules"] == ["capstone"]
+  assert entry["preconditions"]["timeout"] is None
+
 
 def test_schema_describes_arguments():
-    schema = parser_to_schema(FakeCommand().parser)
-    assert schema["type"] == "object"
-    assert schema["properties"]["location"] == {"type": "string"}
-    assert schema["properties"]["arena_addr"] == {"type": "integer"}
-    assert schema["properties"]["no_pager"] == {"type": "boolean"}
-    assert "help" not in schema["properties"]["location"]
+  schema = parser_to_schema(FakeCommand().parser)
+  assert schema["type"] == "object"
+  assert schema["properties"]["location"] == {"type": "string"}
+  assert schema["properties"]["arena_addr"] == {"type": "integer"}
+  assert schema["properties"]["no_pager"] == {"type": "boolean"}
+  assert "help" not in schema["properties"]["location"]
+
 
 def test_entry_survives_command_without_parser_or_decorators():
-    entry = build_catalog({"mystery": BareCommand()})[0]
-    assert entry["name"] == "mystery"
-    assert entry["schema"] == {"type": "object", "properties": {}}
-    assert entry["preconditions"]["requires_running"] is False
-    assert entry["preconditions"]["modules"] == []
-    assert entry["aliases"] == [] and entry["example"] == "" and entry["note"] == ""
+  entry = build_catalog({"mystery": BareCommand()})[0]
+  assert entry["name"] == "mystery"
+  assert entry["schema"] == {"type": "object", "properties": {}}
+  assert entry["preconditions"]["requires_running"] is False
+  assert entry["preconditions"]["modules"] == []
+  assert entry["aliases"] == [] and entry["example"] == "" and entry["note"] == ""
+
 
 def test_timeout_decorator_is_decoded():
-    pre = decode_preconditions([("Decorator.timeout", (5.0,))])
-    assert pre["timeout"] == 5.0
+  pre = decode_preconditions([("Decorator.timeout", (5.0,))])
+  assert pre["timeout"] == 5.0
 ```
 
 - [ ] **Step 2: Run the test to verify it fails**
@@ -370,79 +463,131 @@ git commit -m "feat(agent): registry introspection with generated schemas and pr
 # tests/test_runner.py
 from gef_mcp.agent.runner import CommandRunner, strip_ansi
 
+
 def test_strip_ansi_removes_colour_and_keeps_text():
-    assert strip_ansi("\x1b[1;31mred\x1b[0m plain") == "red plain"
+  assert strip_ansi("\x1b[1;31mred\x1b[0m plain") == "red plain"
+
 
 def test_run_captures_output_and_reports_success():
-    runner = CommandRunner(lambda cmd: "chunk 0x1\n")
-    assert runner.run("heap chunks") == {"ok": True, "output": "chunk 0x1\n", "error": None}
+  runner = CommandRunner(lambda cmd: "chunk 0x1\n")
+  assert runner.run("heap chunks") == {
+    "ok": True,
+    "output": "chunk 0x1\n",
+    "error": None,
+  }
+
 
 def test_run_converts_gdb_error_to_failed_result():
-    class GdbError(Exception): pass
-    def boom(cmd): raise GdbError("Selected thread is running.")
-    assert CommandRunner(boom).run("info registers") == {
-        "ok": False, "output": "", "error": "Selected thread is running."}
+  class GdbError(Exception):
+    pass
+
+  def boom(cmd):
+    raise GdbError("Selected thread is running.")
+
+  assert CommandRunner(boom).run("info registers") == {
+    "ok": False,
+    "output": "",
+    "error": "Selected thread is running.",
+  }
+
 
 def test_run_strips_ansi_from_output():
-    assert CommandRunner(lambda cmd: "\x1b[32mok\x1b[0m").run("gef status")["output"] == "ok"
+  assert (
+    CommandRunner(lambda cmd: "\x1b[32mok\x1b[0m").run("gef status")["output"] == "ok"
+  )
 ```
 
 ```python
 # tests/test_state.py
 from gef_mcp.agent.state import snapshot
 
+
 class FakeInferior:
-    pid = 4321
-    num = 1
-    def threads(self): return [object(), object()]
+  pid = 4321
+  num = 1
+
+  def threads(self):
+    return [object(), object()]
+
 
 class FakeGdb:
-    VERSION = "17.1"
-    class events: pass
-    def selected_inferior(self): return FakeInferior()
-    def selected_thread(self): return object()
-    def breakpoints(self): return []
-    def inferiors(self): return [FakeInferior()]
+  VERSION = "17.1"
+
+  class events:
+    pass
+
+  def selected_inferior(self):
+    return FakeInferior()
+
+  def selected_thread(self):
+    return object()
+
+  def breakpoints(self):
+    return []
+
+  def inferiors(self):
+    return [FakeInferior()]
+
 
 class FakeGef:
-    GEF_FILEPATH = "/managed/gef/gef.py"
-    GEF_RC = "/managed/rc/s1.gef.rc"
-    GEF_TEMP_DIR = "/managed/tmp/s1/gef"
-    def is_qemu_system(self): return False
-    def is_kgdb(self): return False
-    def is_remote_debug(self): return True
-    def is_wine(self): return False
-    def is_vmware(self): return False
-    def get_arch(self): return "x86_64"
+  GEF_FILEPATH = "/managed/gef/gef.py"
+  GEF_RC = "/managed/rc/s1.gef.rc"
+  GEF_TEMP_DIR = "/managed/tmp/s1/gef"
+
+  def is_qemu_system(self):
+    return False
+
+  def is_kgdb(self):
+    return False
+
+  def is_remote_debug(self):
+    return True
+
+  def is_wine(self):
+    return False
+
+  def is_vmware(self):
+    return False
+
+  def get_arch(self):
+    return "x86_64"
+
 
 def test_snapshot_reports_mode_arch_and_target():
-    s = snapshot(FakeGdb(), FakeGef())
-    assert s["gdb_version"] == "17.1"
-    assert s["gef_path"] == "/managed/gef/gef.py"
-    assert s["gef_rc"] == "/managed/rc/s1.gef.rc"
-    assert s["gef_temp_dir"] == "/managed/tmp/s1/gef"
-    assert s["mode"] == "qemu-user"
-    assert s["arch"] == "x86_64"
-    assert s["pid"] == 4321 and s["threads"] == 2 and s["inferiors"] == 1
-    assert s["breakpoints"] == []
+  s = snapshot(FakeGdb(), FakeGef())
+  assert s["gdb_version"] == "17.1"
+  assert s["gef_path"] == "/managed/gef/gef.py"
+  assert s["gef_rc"] == "/managed/rc/s1.gef.rc"
+  assert s["gef_temp_dir"] == "/managed/tmp/s1/gef"
+  assert s["mode"] == "qemu-user"
+  assert s["arch"] == "x86_64"
+  assert s["pid"] == 4321 and s["threads"] == 2 and s["inferiors"] == 1
+  assert s["breakpoints"] == []
+
 
 def test_snapshot_survives_missing_gef_helpers():
-    s = snapshot(FakeGdb(), object())
-    assert s["mode"] == "unknown"
-    assert s["arch"] is None
-    assert s["gef_path"] is None
+  s = snapshot(FakeGdb(), object())
+  assert s["mode"] == "unknown"
+  assert s["arch"] is None
+  assert s["gef_path"] is None
 ```
 
 ```python
 # tests/test_events.py
 from gef_mcp.agent.events import EventQueue
 
+
 def test_queue_is_bounded_and_drains_in_order():
-    q = EventQueue(maxlen=2)
-    q.push("stop", {"reason": "SIGINT"}); q.push("resume", {}); q.push("exit", {"code": 0})
-    assert len(q) == 2
-    assert q.drain() == [{"kind": "resume", "data": {}}, {"kind": "exit", "data": {"code": 0}}]
-    assert q.drain() == []
+  q = EventQueue(maxlen=2)
+  q.push("stop", {"reason": "SIGINT"})
+  q.push("resume", {})
+  q.push("exit", {"code": 0})
+  assert len(q) == 2
+  assert q.drain() == [
+    {"kind": "resume", "data": {}},
+    {"kind": "exit", "data": {"code": 0}},
+  ]
+  assert q.drain() == []
 ```
 
 - [ ] **Step 2: Run the tests to verify they fail**
@@ -493,64 +638,78 @@ from gef_mcp.protocol import FrameReader, encode_frame, auth_frame, request_fram
 
 GDB = os.environ.get("GEF_MCP_TEST_GDB", "gdb")
 
+
 def gdb_python(script: str, timeout: float = 120.0) -> str:
-    with tempfile.NamedTemporaryFile("w", suffix=".py", delete=False) as fh:
-        fh.write(textwrap.dedent(script)); path = fh.name
-    try:
-        out = subprocess.run([GDB, "-q", "-nx", "-batch", "-ex", f"python exec(open({path!r}).read())"],
-                             capture_output=True, text=True, timeout=timeout)
-        return out.stdout + out.stderr
-    finally:
-        os.unlink(path)
+  with tempfile.NamedTemporaryFile("w", suffix=".py", delete=False) as fh:
+    fh.write(textwrap.dedent(script))
+    path = fh.name
+  try:
+    out = subprocess.run(
+      [GDB, "-q", "-nx", "-batch", "-ex", f"python exec(open({path!r}).read())"],
+      capture_output=True,
+      text=True,
+      timeout=timeout,
+    )
+    return out.stdout + out.stderr
+  finally:
+    os.unlink(path)
+
 
 @pytest.mark.integration
 def test_sourcing_registers_mcp_serve_without_starting_a_socket():
-    src = os.path.abspath("src/gef_mcp_agent.py")
-    out = gdb_python(f"""
+  src = os.path.abspath("src/gef_mcp_agent.py")
+  out = gdb_python(f"""
         import sys
-        sys.path.insert(0, {os.path.abspath('src')!r})
+        sys.path.insert(0, {os.path.abspath("src")!r})
         exec(open({src!r}).read())
         import gdb
         print("HAS_CMD", "mcp-serve" in gdb.execute("help", to_string=True))
     """)
-    assert "HAS_CMD True" in out
+  assert "HAS_CMD True" in out
+
 
 @pytest.mark.integration
 def test_serve_answers_state_and_command_requests(tmp_path):
-    """A live gdb must sit at its prompt: post_event callbacks only run in gdb's event loop."""
-    src = os.path.abspath("src/gef_mcp_agent.py")
-    sock = str(tmp_path / "agent.sock")
-    init = tmp_path / "start.gdb"
-    init.write_text(
-        "python import sys; sys.path.insert(0, %r)\n" % os.path.abspath("src")
-        + "python exec(open(%r).read())\n" % src
-        + "python from gef_mcp.agent import loader; loader.serve(%r, 'tok')\n" % sock
-    )
-    proc = subprocess.Popen([GDB, "-q", "-nx", "-x", str(init)],
-                            stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                            stderr=subprocess.STDOUT, text=True)
+  """A live gdb must sit at its prompt: post_event callbacks only run in gdb's event loop."""
+  src = os.path.abspath("src/gef_mcp_agent.py")
+  sock = str(tmp_path / "agent.sock")
+  init = tmp_path / "start.gdb"
+  init.write_text(
+    "python import sys; sys.path.insert(0, %r)\n" % os.path.abspath("src")
+    + "python exec(open(%r).read())\n" % src
+    + "python from gef_mcp.agent import loader; loader.serve(%r, 'tok')\n" % sock
+  )
+  proc = subprocess.Popen(
+    [GDB, "-q", "-nx", "-x", str(init)],
+    stdin=subprocess.PIPE,
+    stdout=subprocess.PIPE,
+    stderr=subprocess.STDOUT,
+    text=True,
+  )
+  try:
+    deadline = time.time() + 30
+    while not os.path.exists(sock) and time.time() < deadline:
+      time.sleep(0.1)
+    assert os.path.exists(sock), "agent socket never appeared"
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    s.settimeout(30)
+    s.connect(sock)
+    s.sendall(encode_frame(auth_frame("tok")))
+    s.sendall(encode_frame(request_frame("r1", "state", {})))
+    s.sendall(encode_frame(request_frame("r2", "command", {"command": "show version"})))
+    reader = FrameReader()
+    frames = []
+    while len(frames) < 2:
+      frames += reader.feed(s.recv(1 << 20))
+    s.close()
+    assert frames[0]["result"]["gdb_version"]
+    assert frames[1]["ok"] is True and "GNU gdb" in frames[1]["result"]["output"]
+  finally:
+    proc.terminate()
     try:
-        deadline = time.time() + 30
-        while not os.path.exists(sock) and time.time() < deadline:
-            time.sleep(0.1)
-        assert os.path.exists(sock), "agent socket never appeared"
-        s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM); s.settimeout(30)
-        s.connect(sock)
-        s.sendall(encode_frame(auth_frame("tok")))
-        s.sendall(encode_frame(request_frame("r1", "state", {})))
-        s.sendall(encode_frame(request_frame("r2", "command", {"command": "show version"})))
-        reader = FrameReader(); frames = []
-        while len(frames) < 2:
-            frames += reader.feed(s.recv(1 << 20))
-        s.close()
-        assert frames[0]["result"]["gdb_version"]
-        assert frames[1]["ok"] is True and "GNU gdb" in frames[1]["result"]["output"]
-    finally:
-        proc.terminate()
-        try:
-            proc.wait(timeout=5)
-        except subprocess.TimeoutExpired:
-            proc.kill()
+      proc.wait(timeout=5)
+    except subprocess.TimeoutExpired:
+      proc.kill()
 ```
 
 This test runs GDB **without GEF** (`-nx`), so it exercises the agent plumbing only and never depends on the user's installation; `show version` is a plain GDB command that needs no target.
@@ -605,39 +764,60 @@ import pytest
 from gef_mcp.server.client import AgentClient, AgentError
 from tests.fake_agent import FakeAgent
 
+
 def test_connect_returns_hello_and_request_returns_result():
-    agent = FakeAgent(); agent.start()
-    client = AgentClient(agent.path, agent.token)
-    hello = client.connect()
-    assert hello["protocol"] == 1 and hello["agent"]["gdb_version"] == "17.1"
-    assert client.request("command", {"command": "vmmap"})["output"] == "fake output"
-    client.close(); agent.stop()
+  agent = FakeAgent()
+  agent.start()
+  client = AgentClient(agent.path, agent.token)
+  hello = client.connect()
+  assert hello["protocol"] == 1 and hello["agent"]["gdb_version"] == "17.1"
+  assert client.request("command", {"command": "vmmap"})["output"] == "fake output"
+  client.close()
+  agent.stop()
+
 
 def test_error_frame_raises_agent_error_with_detail():
-    agent = FakeAgent(responses={"command": {"error": {"code": "precondition",
-                                                      "message": "needs a running target",
-                                                      "detail": {"requires_running": True}}}})
-    agent.start(); client = AgentClient(agent.path, agent.token); client.connect()
-    with pytest.raises(AgentError) as exc:
-        client.request("command", {"command": "heap chunks"})
-    assert exc.value.code == "precondition"
-    assert exc.value.detail == {"requires_running": True}
-    client.close(); agent.stop()
+  agent = FakeAgent(
+    responses={
+      "command": {
+        "error": {
+          "code": "precondition",
+          "message": "needs a running target",
+          "detail": {"requires_running": True},
+        }
+      }
+    }
+  )
+  agent.start()
+  client = AgentClient(agent.path, agent.token)
+  client.connect()
+  with pytest.raises(AgentError) as exc:
+    client.request("command", {"command": "heap chunks"})
+  assert exc.value.code == "precondition"
+  assert exc.value.detail == {"requires_running": True}
+  client.close()
+  agent.stop()
+
 
 def test_events_do_not_block_a_pending_response():
-    agent = FakeAgent(push_events=[{"kind": "stop", "data": {"reason": "SIGINT"}}])
-    agent.start(); client = AgentClient(agent.path, agent.token); client.connect()
-    result = client.request("state")
-    assert "gdb_version" in result
-    client.close(); agent.stop()
+  agent = FakeAgent(push_events=[{"kind": "stop", "data": {"reason": "SIGINT"}}])
+  agent.start()
+  client = AgentClient(agent.path, agent.token)
+  client.connect()
+  result = client.request("state")
+  assert "gdb_version" in result
+  client.close()
+  agent.stop()
+
 
 def test_wrong_token_is_rejected_at_connect():
-    agent = FakeAgent(); agent.start()
-    client = AgentClient(agent.path, "not-the-token")
-    with pytest.raises(AgentError) as exc:
-        client.connect()
-    assert exc.value.code == "auth"
-    agent.stop()
+  agent = FakeAgent()
+  agent.start()
+  client = AgentClient(agent.path, "not-the-token")
+  with pytest.raises(AgentError) as exc:
+    client.connect()
+  assert exc.value.code == "auth"
+  agent.stop()
 ```
 
 - [ ] **Step 2: Run the test to verify it fails**
@@ -690,61 +870,77 @@ from pathlib import Path
 import pytest
 from gef_mcp.server import provision
 
+
 def make_source_repo(tmp: Path) -> Path:
-    src = tmp / "src"; src.mkdir()
-    (src / "gef.py").write_text("# fake gef\n")
-    env = {**os.environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@e",
-           "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@e"}
-    subprocess.run(["git", "init", "-q", "-b", "main"], cwd=src, check=True, env=env)
-    subprocess.run(["git", "add", "."], cwd=src, check=True, env=env)
-    subprocess.run(["git", "commit", "-qm", "init"], cwd=src, check=True, env=env)
-    return src
+  src = tmp / "src"
+  src.mkdir()
+  (src / "gef.py").write_text("# fake gef\n")
+  env = {
+    **os.environ,
+    "GIT_AUTHOR_NAME": "t",
+    "GIT_AUTHOR_EMAIL": "t@e",
+    "GIT_COMMITTER_NAME": "t",
+    "GIT_COMMITTER_EMAIL": "t@e",
+  }
+  subprocess.run(["git", "init", "-q", "-b", "main"], cwd=src, check=True, env=env)
+  subprocess.run(["git", "add", "."], cwd=src, check=True, env=env)
+  subprocess.run(["git", "commit", "-qm", "init"], cwd=src, check=True, env=env)
+  return src
+
 
 def test_ensure_instance_clones_pins_and_is_idempotent(tmp_path):
-    src = make_source_repo(tmp_path)
-    home = tmp_path / "home"
-    first = provision.ensure_instance(home, repo_url=str(src), runner=_no_venv_runner)
-    assert (first.repo / "gef.py").exists()
-    assert provision.read_lock(home)["commit"] == first.commit
-    second = provision.ensure_instance(home, repo_url=str(src), runner=_no_venv_runner)
-    assert second.commit == first.commit and second.repo == first.repo
+  src = make_source_repo(tmp_path)
+  home = tmp_path / "home"
+  first = provision.ensure_instance(home, repo_url=str(src), runner=_no_venv_runner)
+  assert (first.repo / "gef.py").exists()
+  assert provision.read_lock(home)["commit"] == first.commit
+  second = provision.ensure_instance(home, repo_url=str(src), runner=_no_venv_runner)
+  assert second.commit == first.commit and second.repo == first.repo
+
 
 def test_session_env_isolates_rc_and_tmp(tmp_path):
-    src = make_source_repo(tmp_path); home = tmp_path / "home"
-    inst = provision.ensure_instance(home, repo_url=str(src), runner=_no_venv_runner)
-    env = provision.session_env(inst, "s1")
-    assert env["GEF_RC"] == str(home / "rc" / "s1.gef.rc")
-    assert env["TMPDIR"] == str(home / "tmp" / "s1")
-    assert env["NO_COLOR"] == "1"
-    assert (home / "rc" / "s1.gef.rc").exists()
-    assert stat.S_IMODE(os.stat(home / "tmp" / "s1").st_mode) == 0o700
-    assert str(Path.home() / ".gef.rc") not in env.values()
+  src = make_source_repo(tmp_path)
+  home = tmp_path / "home"
+  inst = provision.ensure_instance(home, repo_url=str(src), runner=_no_venv_runner)
+  env = provision.session_env(inst, "s1")
+  assert env["GEF_RC"] == str(home / "rc" / "s1.gef.rc")
+  assert env["TMPDIR"] == str(home / "tmp" / "s1")
+  assert env["NO_COLOR"] == "1"
+  assert (home / "rc" / "s1.gef.rc").exists()
+  assert stat.S_IMODE(os.stat(home / "tmp" / "s1").st_mode) == 0o700
+  assert str(Path.home() / ".gef.rc") not in env.values()
+
 
 def test_session_init_loads_managed_gef_and_agent(tmp_path):
-    src = make_source_repo(tmp_path); home = tmp_path / "home"
-    inst = provision.ensure_instance(home, repo_url=str(src), runner=_no_venv_runner)
-    init = provision.write_session_init(inst, "s1", tmp_path / "agent.py")
-    text = init.read_text()
-    assert str(inst.gef_path) in text
-    assert "from gef import *" in text and "Gef.main()" in text
-    assert str(tmp_path / "agent.py") in text
-    assert "gef config context.enable False" in text
-    assert "gef config gef.disable_color True" in text
-    assert "gef config gef.always_no_pager True" in text
+  src = make_source_repo(tmp_path)
+  home = tmp_path / "home"
+  inst = provision.ensure_instance(home, repo_url=str(src), runner=_no_venv_runner)
+  init = provision.write_session_init(inst, "s1", tmp_path / "agent.py")
+  text = init.read_text()
+  assert str(inst.gef_path) in text
+  assert "from gef import *" in text and "Gef.main()" in text
+  assert str(tmp_path / "agent.py") in text
+  assert "gef config context.enable False" in text
+  assert "gef config gef.disable_color True" in text
+  assert "gef config gef.always_no_pager True" in text
+
 
 def test_stale_lockfile_is_reported_not_fatal(tmp_path):
-    home = tmp_path / "home"; home.mkdir(parents=True)
-    provision.write_lock(home, {"commit": "deadbeef", "repo_url": "x"})
-    with pytest.raises(provision.ProvisionError) as exc:
-        provision.ensure_instance(home, repo_url=str(make_source_repo(tmp_path)),
-                                  runner=_no_venv_runner)
-    assert "lock" in str(exc.value).lower()
+  home = tmp_path / "home"
+  home.mkdir(parents=True)
+  provision.write_lock(home, {"commit": "deadbeef", "repo_url": "x"})
+  with pytest.raises(provision.ProvisionError) as exc:
+    provision.ensure_instance(
+      home, repo_url=str(make_source_repo(tmp_path)), runner=_no_venv_runner
+    )
+  assert "lock" in str(exc.value).lower()
+
 
 def _no_venv_runner(cmd, **kw):
-    """Skip venv creation: the fake repo has no dependencies."""
-    if cmd[:2] == ["git", "clone"] or cmd[0] == "git":
-        return subprocess.run(cmd, **kw)
-    raise AssertionError(f"unexpected command: {cmd}")
+  """Skip venv creation: the fake repo has no dependencies."""
+  if cmd[:2] == ["git", "clone"] or cmd[0] == "git":
+    return subprocess.run(cmd, **kw)
+  raise AssertionError(f"unexpected command: {cmd}")
 ```
 
 - [ ] **Step 2: Run the test to verify it fails**
@@ -799,36 +995,42 @@ import pytest
 from gef_mcp.server.sessions import SessionManager
 from tests.fake_agent import FakeAgent
 
+
 def test_remote_attach_sets_current_and_close_leaves_no_session():
-    agent = FakeAgent(); agent.start()
-    mgr = SessionManager(agent_path=Path("src/gef_mcp_agent.py"))
-    session = mgr.attach_remote(agent.path, agent.token)
-    assert session.kind == "remote"
-    assert mgr.get() is session                      # current pointer
-    assert mgr.get(session.id) is session
-    mgr.close(session.id)
-    with pytest.raises(KeyError):
-        mgr.get(session.id)
-    agent.stop()
+  agent = FakeAgent()
+  agent.start()
+  mgr = SessionManager(agent_path=Path("src/gef_mcp_agent.py"))
+  session = mgr.attach_remote(agent.path, agent.token)
+  assert session.kind == "remote"
+  assert mgr.get() is session  # current pointer
+  assert mgr.get(session.id) is session
+  mgr.close(session.id)
+  with pytest.raises(KeyError):
+    mgr.get(session.id)
+  agent.stop()
+
 
 def test_unknown_session_raises_keyerror():
-    mgr = SessionManager(agent_path=Path("src/gef_mcp_agent.py"))
-    with pytest.raises(KeyError):
-        mgr.get("nope")
+  mgr = SessionManager(agent_path=Path("src/gef_mcp_agent.py"))
+  with pytest.raises(KeyError):
+    mgr.get("nope")
+
 
 @pytest.mark.integration
 def test_owned_session_spawns_gdb_against_managed_gef(tmp_path):
-    mgr = SessionManager(home=tmp_path / "home", agent_path=Path("src/gef_mcp_agent.py").resolve())
-    session = mgr.create_owned(program="/bin/true")
-    try:
-        state = session.client.request("state")
-        assert state["gdb_version"]
-        out = session.client.request("command", {"command": "gef help -n"})
-        assert out["ok"] is True and "gef" in out["output"]
-        entries = session.client.request("introspect")["entries"]
-        assert len(entries) > 400                    # the fork's surface, not a stub
-    finally:
-        mgr.close_all()
+  mgr = SessionManager(
+    home=tmp_path / "home", agent_path=Path("src/gef_mcp_agent.py").resolve()
+  )
+  session = mgr.create_owned(program="/bin/true")
+  try:
+    state = session.client.request("state")
+    assert state["gdb_version"]
+    out = session.client.request("command", {"command": "gef help -n"})
+    assert out["ok"] is True and "gef" in out["output"]
+    entries = session.client.request("introspect")["entries"]
+    assert len(entries) > 400  # the fork's surface, not a stub
+  finally:
+    mgr.close_all()
 ```
 
 - [ ] **Step 2: Run the test to verify it fails**
@@ -883,52 +1085,104 @@ git commit -m "feat(server): owned and remote sessions against the managed GEF i
 from gef_mcp.server.catalog import Catalog
 
 ENTRIES = [
-    {"name": "heap chunks", "aliases": ["chunks"], "category": "05-a. Heap - Glibc",
-     "summary": "Show heap chunks.", "doc": "Show heap chunks with tcache annotations.",
-     "example": "heap chunks", "note": "", "syntax": "usage: heap chunks",
-     "schema": {"type": "object", "properties": {}},
-     "preconditions": {"requires_running": True, "requires_kernel": False,
-                       "requires_arch_set": True, "required_modes": [], "excluded_modes": ["kgdb"],
-                       "required_archs": [], "excluded_archs": [], "modules": [], "timeout": None}},
-    {"name": "checksec", "aliases": [], "category": "01-a. Debugging Support - Context",
-     "summary": "Check binary protections.", "doc": "Checksec.", "example": "", "note": "",
-     "syntax": "usage: checksec", "schema": {"type": "object", "properties": {}},
-     "preconditions": {"requires_running": False, "requires_kernel": False,
-                       "requires_arch_set": False, "required_modes": [], "excluded_modes": [],
-                       "required_archs": [], "excluded_archs": [], "modules": [], "timeout": None}},
-    {"name": "kwalk rbtree", "aliases": [], "category": "06-g. Qemu-system/KGDB Cooperation",
-     "summary": "Walk a kernel rbtree.", "doc": "Walk a kernel rbtree.", "example": "", "note": "",
-     "syntax": "usage: kwalk rbtree", "schema": {"type": "object", "properties": {}},
-     "preconditions": {"requires_running": True, "requires_kernel": True,
-                       "requires_arch_set": False, "required_modes": ["qemu-system", "kgdb"],
-                       "excluded_modes": [], "required_archs": [], "excluded_archs": [],
-                       "modules": [], "timeout": None}},
+  {
+    "name": "heap chunks",
+    "aliases": ["chunks"],
+    "category": "05-a. Heap - Glibc",
+    "summary": "Show heap chunks.",
+    "doc": "Show heap chunks with tcache annotations.",
+    "example": "heap chunks",
+    "note": "",
+    "syntax": "usage: heap chunks",
+    "schema": {"type": "object", "properties": {}},
+    "preconditions": {
+      "requires_running": True,
+      "requires_kernel": False,
+      "requires_arch_set": True,
+      "required_modes": [],
+      "excluded_modes": ["kgdb"],
+      "required_archs": [],
+      "excluded_archs": [],
+      "modules": [],
+      "timeout": None,
+    },
+  },
+  {
+    "name": "checksec",
+    "aliases": [],
+    "category": "01-a. Debugging Support - Context",
+    "summary": "Check binary protections.",
+    "doc": "Checksec.",
+    "example": "",
+    "note": "",
+    "syntax": "usage: checksec",
+    "schema": {"type": "object", "properties": {}},
+    "preconditions": {
+      "requires_running": False,
+      "requires_kernel": False,
+      "requires_arch_set": False,
+      "required_modes": [],
+      "excluded_modes": [],
+      "required_archs": [],
+      "excluded_archs": [],
+      "modules": [],
+      "timeout": None,
+    },
+  },
+  {
+    "name": "kwalk rbtree",
+    "aliases": [],
+    "category": "06-g. Qemu-system/KGDB Cooperation",
+    "summary": "Walk a kernel rbtree.",
+    "doc": "Walk a kernel rbtree.",
+    "example": "",
+    "note": "",
+    "syntax": "usage: kwalk rbtree",
+    "schema": {"type": "object", "properties": {}},
+    "preconditions": {
+      "requires_running": True,
+      "requires_kernel": True,
+      "requires_arch_set": False,
+      "required_modes": ["qemu-system", "kgdb"],
+      "excluded_modes": [],
+      "required_archs": [],
+      "excluded_archs": [],
+      "modules": [],
+      "timeout": None,
+    },
+  },
 ]
 
+
 def test_search_ranks_name_matches_first():
-    cat = Catalog.from_entries(ENTRIES)
-    assert [e.name for e in cat.search("heap chunks")][:1] == ["heap chunks"]
-    assert cat.search("protections")[0].name == "checksec"
+  cat = Catalog.from_entries(ENTRIES)
+  assert [e.name for e in cat.search("heap chunks")][:1] == ["heap chunks"]
+  assert cat.search("protections")[0].name == "checksec"
+
 
 def test_state_filter_hides_commands_that_cannot_run():
-    cat = Catalog.from_entries(ENTRIES)
-    stopped = {"running": False, "mode": "userspace", "arch": "x86_64", "kernel": False}
-    names = [e.name for e in cat.search("heap", state=stopped)]
-    assert "heap chunks" not in names            # needs a running target
+  cat = Catalog.from_entries(ENTRIES)
+  stopped = {"running": False, "mode": "userspace", "arch": "x86_64", "kernel": False}
+  names = [e.name for e in cat.search("heap", state=stopped)]
+  assert "heap chunks" not in names  # needs a running target
 
-    kgdb = {"running": True, "mode": "kgdb", "arch": "x86_64", "kernel": True}
-    assert "kwalk rbtree" in [e.name for e in cat.search("rbtree", state=kgdb)]
-    assert "heap chunks" not in [e.name for e in cat.search("heap", state=kgdb)]  # excluded mode
+  kgdb = {"running": True, "mode": "kgdb", "arch": "x86_64", "kernel": True}
+  assert "kwalk rbtree" in [e.name for e in cat.search("rbtree", state=kgdb)]
+  assert "heap chunks" not in [
+    e.name for e in cat.search("heap", state=kgdb)
+  ]  # excluded mode
+
 
 def test_alias_lookup_and_missing_name():
-    cat = Catalog.from_entries(ENTRIES)
-    assert cat.get("chunks").name == "heap chunks"
-    assert cat.get("nope") is None
+  cat = Catalog.from_entries(ENTRIES)
+  assert cat.get("chunks").name == "heap chunks"
+  assert cat.get("nope") is None
+
 
 def test_empty_query_returns_nothing_and_limit_is_respected():
-    cat = Catalog.from_entries(ENTRIES)
-    assert cat.search("") == []
-    assert len(cat.search("a", limit=1)) <= 1
+  cat = Catalog.from_entries(ENTRIES)
+  assert cat.search("") == []
+  assert len(cat.search("a", limit=1)) <= 1
 ```
 
 - [ ] **Step 2: Run the test to verify it fails**
@@ -976,45 +1230,77 @@ git commit -m "feat(server): catalog model with state-filtered search"
 import pytest
 from gef_mcp.server import policy
 
+
 def test_write_markers_are_classified_as_mutation():
-    for name in ["patch", "memory write", "set-register", "mprotect", "call-syscall", "hijack-fd"]:
-        assert policy.classify_gef_command(name) == policy.MUTATE, name
+  for name in [
+    "patch",
+    "memory write",
+    "set-register",
+    "mprotect",
+    "call-syscall",
+    "hijack-fd",
+  ]:
+    assert policy.classify_gef_command(name) == policy.MUTATE, name
+
 
 def test_process_host_and_fs_classes():
-    assert policy.classify_gef_command("attach") == policy.PROCESS
-    assert policy.classify_gef_command("kill-threads") == policy.PROCESS
-    assert policy.classify_gef_command("v8", syntax="--load-v8-gdbinit") == policy.HOST
-    assert policy.classify_gef_command("tmux-setup") == policy.HOST
-    assert policy.classify_gef_command("dump-image", syntax="-o FILE") == policy.FS_WRITE
+  assert policy.classify_gef_command("attach") == policy.PROCESS
+  assert policy.classify_gef_command("kill-threads") == policy.PROCESS
+  assert policy.classify_gef_command("v8", syntax="--load-v8-gdbinit") == policy.HOST
+  assert policy.classify_gef_command("tmux-setup") == policy.HOST
+  assert policy.classify_gef_command("dump-image", syntax="-o FILE") == policy.FS_WRITE
+
 
 def test_plain_read_commands_stay_read():
-    for name in ["heap chunks", "checksec", "vmmap", "registers", "xinfo", "kwalk rbtree"]:
-        assert policy.classify_gef_command(name) == policy.READ, name
+  for name in [
+    "heap chunks",
+    "checksec",
+    "vmmap",
+    "registers",
+    "xinfo",
+    "kwalk rbtree",
+  ]:
+    assert policy.classify_gef_command(name) == policy.READ, name
+
 
 def test_gdb_verbs_allowlist_and_denial():
-    assert policy.classify_gdb_command("x/16i $pc") == policy.READ
-    assert policy.classify_gdb_command("info registers") == policy.READ
-    assert policy.classify_gdb_command("python print(1)") == policy.HOST
-    assert policy.classify_gdb_command("shell ls") == policy.HOST
-    assert policy.classify_gdb_command("call foo()") == policy.MUTATE
-    assert policy.classify_gdb_command("frobnicate") is None
+  assert policy.classify_gdb_command("x/16i $pc") == policy.READ
+  assert policy.classify_gdb_command("info registers") == policy.READ
+  assert policy.classify_gdb_command("python print(1)") == policy.HOST
+  assert policy.classify_gdb_command("shell ls") == policy.HOST
+  assert policy.classify_gdb_command("call foo()") == policy.MUTATE
+  assert policy.classify_gdb_command("frobnicate") is None
+
 
 def test_check_gates_by_capability_and_opt_in():
-    policy.check(policy.READ, granted=frozenset({"read"}), allow_mutation=False)
-    with pytest.raises(policy.PolicyError):
-        policy.check(policy.MUTATE, granted=frozenset({"read"}), allow_mutation=True)
-    policy.check(policy.MUTATE, granted=frozenset({"read", "mutate-target"}), allow_mutation=True)
-    with pytest.raises(policy.PolicyError):
-        policy.check(policy.MUTATE, granted=frozenset({"read", "mutate-target"}), allow_mutation=False)
-    with pytest.raises(policy.PolicyError):
-        policy.check(policy.HOST, granted=frozenset({"read", "mutate-target"}), allow_mutation=True)
-    policy.check(policy.HOST, granted=frozenset({"read", "host"}), allow_mutation=True)
+  policy.check(policy.READ, granted=frozenset({"read"}), allow_mutation=False)
+  with pytest.raises(policy.PolicyError):
+    policy.check(policy.MUTATE, granted=frozenset({"read"}), allow_mutation=True)
+  policy.check(
+    policy.MUTATE, granted=frozenset({"read", "mutate-target"}), allow_mutation=True
+  )
+  with pytest.raises(policy.PolicyError):
+    policy.check(
+      policy.MUTATE, granted=frozenset({"read", "mutate-target"}), allow_mutation=False
+    )
+  with pytest.raises(policy.PolicyError):
+    policy.check(
+      policy.HOST, granted=frozenset({"read", "mutate-target"}), allow_mutation=True
+    )
+  policy.check(policy.HOST, granted=frozenset({"read", "host"}), allow_mutation=True)
+
 
 def test_audit_log_records_entries():
-    log = policy.AuditLog()
-    log.record("s1", "gef_run", {"command": "patch"}, "denied")
-    assert log.entries() == [{"session": "s1", "tool": "gef_run",
-                             "arguments": {"command": "patch"}, "outcome": "denied"}]
+  log = policy.AuditLog()
+  log.record("s1", "gef_run", {"command": "patch"}, "denied")
+  assert log.entries() == [
+    {
+      "session": "s1",
+      "tool": "gef_run",
+      "arguments": {"command": "patch"},
+      "outcome": "denied",
+    }
+  ]
 ```
 
 - [ ] **Step 2: Run the test to verify it fails**
@@ -1055,30 +1341,47 @@ git commit -m "feat(server): command classification, capability gate and audit l
 # tests/test_output.py
 from gef_mcp.server.output import cap, envelope, paginate, strip_ansi
 
+
 def test_cap_marks_truncation_and_strips_ansi():
-    text = "\x1b[31m" + ("a" * 500) + "\x1b[0m"
-    out = cap(text, max_bytes=100)
-    assert out["truncated"] is True
-    assert out["bytes"] == 100 and out["total_bytes"] == 500
-    assert out["text"] == "a" * 100
-    assert "\x1b" not in out["text"]
+  text = "\x1b[31m" + ("a" * 500) + "\x1b[0m"
+  out = cap(text, max_bytes=100)
+  assert out["truncated"] is True
+  assert out["bytes"] == 100 and out["total_bytes"] == 500
+  assert out["text"] == "a" * 100
+  assert "\x1b" not in out["text"]
+
 
 def test_cap_leaves_small_output_untouched():
-    out = cap("hello", max_bytes=100)
-    assert out == {"text": "hello", "truncated": False, "bytes": 5, "total_bytes": 5}
+  out = cap("hello", max_bytes=100)
+  assert out == {"text": "hello", "truncated": False, "bytes": 5, "total_bytes": 5}
+
 
 def test_paginate_reports_window_and_more():
-    page = paginate(list(range(10)), offset=5, limit=3)
-    assert page == {"items": [5, 6, 7], "offset": 5, "limit": 3, "total": 10, "has_more": True}
-    assert paginate(list(range(2)), offset=0, limit=5)["has_more"] is False
+  page = paginate(list(range(10)), offset=5, limit=3)
+  assert page == {
+    "items": [5, 6, 7],
+    "offset": 5,
+    "limit": 3,
+    "total": 10,
+    "has_more": True,
+  }
+  assert paginate(list(range(2)), offset=0, limit=5)["has_more"] is False
+
 
 def test_envelope_shape():
-    env = envelope(state={"mode": "userspace"}, payload={"output": "x"}, hints=["try xinfo"])
-    assert env == {"session": {"mode": "userspace"}, "data": {"output": "x"},
-                   "hints": ["try xinfo"], "truncated": False}
+  env = envelope(
+    state={"mode": "userspace"}, payload={"output": "x"}, hints=["try xinfo"]
+  )
+  assert env == {
+    "session": {"mode": "userspace"},
+    "data": {"output": "x"},
+    "hints": ["try xinfo"],
+    "truncated": False,
+  }
+
 
 def test_strip_ansi_is_shared_with_agent_semantics():
-    assert strip_ansi("\x1b[1mbold\x1b[0m") == "bold"
+  assert strip_ansi("\x1b[1mbold\x1b[0m") == "bold"
 ```
 
 - [ ] **Step 2: Run the test to verify it fails**
@@ -1133,74 +1436,106 @@ from gef_mcp.server.tools.meta import Tools
 from tests.fake_agent import FakeAgent
 
 ENTRIES = [
-    {"name": "heap chunks", "aliases": ["chunks"], "category": "05-a. Heap - Glibc",
-     "summary": "Show heap chunks.", "doc": "", "example": "", "note": "", "syntax": "",
-     "schema": {"type": "object", "properties": {}},
-     "preconditions": {"requires_running": True, "requires_kernel": False,
-                       "requires_arch_set": False, "required_modes": [], "excluded_modes": [],
-                       "required_archs": [], "excluded_archs": [], "modules": [], "timeout": None}},
+  {
+    "name": "heap chunks",
+    "aliases": ["chunks"],
+    "category": "05-a. Heap - Glibc",
+    "summary": "Show heap chunks.",
+    "doc": "",
+    "example": "",
+    "note": "",
+    "syntax": "",
+    "schema": {"type": "object", "properties": {}},
+    "preconditions": {
+      "requires_running": True,
+      "requires_kernel": False,
+      "requires_arch_set": False,
+      "required_modes": [],
+      "excluded_modes": [],
+      "required_archs": [],
+      "excluded_archs": [],
+      "modules": [],
+      "timeout": None,
+    },
+  },
 ]
 
+
 def make_tools(responses=None, capabilities=frozenset({"read"})):
-    agent = FakeAgent(responses=responses or {}, entries=ENTRIES,
-                      state={"gdb_version": "17.1", "mode": "userspace", "arch": "x86_64",
-                             "running": True, "kernel": False})
-    agent.start()
-    mgr = SessionManager(agent_path=None, capabilities=capabilities)
-    session = mgr.attach_remote(agent.path, agent.token)
-    return Tools(mgr), agent, session
+  agent = FakeAgent(
+    responses=responses or {},
+    entries=ENTRIES,
+    state={
+      "gdb_version": "17.1",
+      "mode": "userspace",
+      "arch": "x86_64",
+      "running": True,
+      "kernel": False,
+    },
+  )
+  agent.start()
+  mgr = SessionManager(agent_path=None, capabilities=capabilities)
+  session = mgr.attach_remote(agent.path, agent.token)
+  return Tools(mgr), agent, session
+
 
 def test_session_state_envelope():
-    tools, agent, session = make_tools()
-    env = tools.session_state()
-    assert env["data"]["gdb_version"] == "17.1"
-    assert env["session"]["mode"] == "userspace"
-    assert env["hints"] == []
-    agent.stop()
+  tools, agent, session = make_tools()
+  env = tools.session_state()
+  assert env["data"]["gdb_version"] == "17.1"
+  assert env["session"]["mode"] == "userspace"
+  assert env["hints"] == []
+  agent.stop()
+
 
 def test_search_commands_returns_ranked_entries_with_schema():
-    tools, agent, session = make_tools()
-    env = tools.search_commands("heap chunks")
-    assert env["data"]["results"][0]["name"] == "heap chunks"
-    assert "schema" in env["data"]["results"][0]
-    agent.stop()
+  tools, agent, session = make_tools()
+  env = tools.search_commands("heap chunks")
+  assert env["data"]["results"][0]["name"] == "heap chunks"
+  assert "schema" in env["data"]["results"][0]
+  agent.stop()
+
 
 def test_command_detail_resolves_alias_and_reports_unknown():
-    tools, agent, session = make_tools()
-    assert tools.command_detail("chunks")["data"]["name"] == "heap chunks"
-    unknown = tools.command_detail("nope")
-    assert unknown["data"]["error"] == "unknown command"
-    agent.stop()
+  tools, agent, session = make_tools()
+  assert tools.command_detail("chunks")["data"]["name"] == "heap chunks"
+  unknown = tools.command_detail("nope")
+  assert unknown["data"]["error"] == "unknown command"
+  agent.stop()
+
 
 def test_gef_run_is_read_only_by_default():
-    tools, agent, session = make_tools()
-    ok = tools.gef_run("heap chunks")
-    assert ok["data"]["ok"] is True
-    denied = tools.gef_run("patch")
-    assert denied["data"]["error"]["code"] == "mutate-target"
-    assert "allow_mutation" in denied["data"]["error"]["message"]
-    agent.stop()
+  tools, agent, session = make_tools()
+  ok = tools.gef_run("heap chunks")
+  assert ok["data"]["ok"] is True
+  denied = tools.gef_run("patch")
+  assert denied["data"]["error"]["code"] == "mutate-target"
+  assert "allow_mutation" in denied["data"]["error"]["message"]
+  agent.stop()
+
 
 def test_gef_run_allows_mutation_with_opt_in_and_capability():
-    tools, agent, session = make_tools(capabilities=frozenset({"read", "mutate-target"}))
-    allowed = tools.gef_run("patch", allow_mutation=True)
-    assert allowed["data"]["ok"] is True
-    agent.stop()
+  tools, agent, session = make_tools(capabilities=frozenset({"read", "mutate-target"}))
+  allowed = tools.gef_run("patch", allow_mutation=True)
+  assert allowed["data"]["ok"] is True
+  agent.stop()
+
 
 def test_gdb_run_denies_unknown_verbs_and_host_verbs():
-    tools, agent, session = make_tools()
-    assert tools.gdb_run("x/16i $pc")["data"]["ok"] is True
-    assert tools.gdb_run("frobnicate")["data"]["error"]["code"] == "denied"
-    assert tools.gdb_run("shell ls")["data"]["error"]["code"] == "host"
-    agent.stop()
+  tools, agent, session = make_tools()
+  assert tools.gdb_run("x/16i $pc")["data"]["ok"] is True
+  assert tools.gdb_run("frobnicate")["data"]["error"]["code"] == "denied"
+  assert tools.gdb_run("shell ls")["data"]["error"]["code"] == "host"
+  agent.stop()
+
 
 def test_oversized_output_is_capped_and_flagged():
-    big = {"ok": True, "output": "a" * 500_000, "error": None}
-    tools, agent, session = make_tools(responses={"command": big})
-    env = tools.gef_run("heap chunks")
-    assert env["truncated"] is True
-    assert env["data"]["bytes"] == 200_000
-    agent.stop()
+  big = {"ok": True, "output": "a" * 500_000, "error": None}
+  tools, agent, session = make_tools(responses={"command": big})
+  env = tools.gef_run("heap chunks")
+  assert env["truncated"] is True
+  assert env["data"]["bytes"] == 200_000
+  agent.stop()
 ```
 
 - [ ] **Step 2: Run the test to verify it fails**
@@ -1249,45 +1584,57 @@ import pytest
 from gef_mcp.server.sessions import SessionManager
 from gef_mcp.server.tools.meta import Tools
 
+
 def digest(path: Path) -> str | None:
-    if not path.exists(): return None
-    if path.is_file(): return hashlib.sha256(path.read_bytes()).hexdigest()
-    h = hashlib.sha256()
-    for p in sorted(path.rglob("*")):
-        if p.is_file(): h.update(str(p.relative_to(path)).encode()); h.update(p.read_bytes())
-    return h.hexdigest()
+  if not path.exists():
+    return None
+  if path.is_file():
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+  h = hashlib.sha256()
+  for p in sorted(path.rglob("*")):
+    if p.is_file():
+      h.update(str(p.relative_to(path)).encode())
+      h.update(p.read_bytes())
+  return h.hexdigest()
+
 
 @pytest.mark.integration
 def test_owned_session_end_to_end_and_user_config_untouched(tmp_path):
-    watched = [Path.home() / ".gdbinit", Path.home() / ".gef.rc", Path.home() / ".gef",
-               Path("/tmp/gef")]
-    before = {str(p): digest(p) for p in watched}
+  watched = [
+    Path.home() / ".gdbinit",
+    Path.home() / ".gef.rc",
+    Path.home() / ".gef",
+    Path("/tmp/gef"),
+  ]
+  before = {str(p): digest(p) for p in watched}
 
-    mgr = SessionManager(home=tmp_path / "home", agent_path=Path("src/gef_mcp_agent.py").resolve())
-    try:
-        session = mgr.create_owned(program="/bin/true")
-        tools = Tools(mgr)
+  mgr = SessionManager(
+    home=tmp_path / "home", agent_path=Path("src/gef_mcp_agent.py").resolve()
+  )
+  try:
+    session = mgr.create_owned(program="/bin/true")
+    tools = Tools(mgr)
 
-        state = tools.session_state()
-        assert state["data"]["gdb_version"]
-        assert state["session"]["mode"] in {"userspace", "none", "unknown"}
+    state = tools.session_state()
+    assert state["data"]["gdb_version"]
+    assert state["session"]["mode"] in {"userspace", "none", "unknown"}
 
-        found = tools.search_commands("heap chunks", limit=5)
-        assert any(r["name"] == "heap chunks" for r in found["data"]["results"])
+    found = tools.search_commands("heap chunks", limit=5)
+    assert any(r["name"] == "heap chunks" for r in found["data"]["results"])
 
-        detail = tools.command_detail("heap chunks")
-        assert detail["data"]["preconditions"]["requires_running"] is True
+    detail = tools.command_detail("heap chunks")
+    assert detail["data"]["preconditions"]["requires_running"] is True
 
-        out = tools.gef_run("gef help -n")
-        assert out["data"]["ok"] is True and out["data"]["bytes"] > 0
+    out = tools.gef_run("gef help -n")
+    assert out["data"]["ok"] is True and out["data"]["bytes"] > 0
 
-        denied = tools.gef_run("patch")
-        assert denied["data"]["error"]["code"] == "mutate-target"
-    finally:
-        mgr.close_all()
+    denied = tools.gef_run("patch")
+    assert denied["data"]["error"]["code"] == "mutate-target"
+  finally:
+    mgr.close_all()
 
-    after = {str(p): digest(p) for p in watched}
-    assert before == after, "owned session touched the user's GEF configuration"
+  after = {str(p): digest(p) for p in watched}
+  assert before == after, "owned session touched the user's GEF configuration"
 ```
 
 - [ ] **Step 2: Run the test to verify it fails**

@@ -12,12 +12,12 @@ import os
 import sys
 
 try:
-    _here = os.path.dirname(os.path.abspath(__file__))
+  _here = os.path.dirname(os.path.abspath(__file__))
 except NameError:  # sourced through exec(open(...).read()), where __file__ is absent
-    _here = None
+  _here = None
 
 if _here and _here not in sys.path:
-    sys.path.insert(0, _here)
+  sys.path.insert(0, _here)
 
 from gef_mcp.agent import loader
 

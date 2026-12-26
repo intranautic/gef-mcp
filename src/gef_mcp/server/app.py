@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 from gef_mcp.server.sessions import SessionManager
@@ -32,6 +33,15 @@ Rules:
 def default_agent_path() -> Path:
     """Path to the source-able agent shim that ships with this package."""
     return Path(__file__).resolve().parents[2] / "gef_mcp_agent.py"
+
+
+def capabilities_from_env() -> frozenset:
+    """Capabilities granted to sessions this server owns.
+
+    Granted out of band by the operator; the model can never raise them.
+    """
+    raw = os.environ.get("GEF_MCP_CAPABILITIES", "read")
+    return frozenset(part.strip() for part in raw.split(",") if part.strip())
 
 
 def build_server(tools: Tools):
@@ -90,8 +100,11 @@ def build_server(tools: Tools):
 
 
 def main() -> None:
-    manager = SessionManager(agent_path=default_agent_path())
-    tools = Tools(manager)
+    artifacts = os.environ.get("GEF_MCP_ARTIFACTS")
+    manager = SessionManager(agent_path=default_agent_path(),
+                             capabilities=capabilities_from_env())
+    tools = Tools(manager,
+                  artifacts_root=Path(artifacts) if artifacts else None)
     server = build_server(tools)
     try:
         server.run("stdio")

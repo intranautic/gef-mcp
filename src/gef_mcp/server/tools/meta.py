@@ -7,19 +7,50 @@ A denial is returned as data rather than raised, so the model can read why.
 from __future__ import annotations
 
 from dataclasses import asdict
+from pathlib import Path
 from typing import Any
 
 from gef_mcp.server import output, policy
-from gef_mcp.server.catalog import Catalog
+from gef_mcp.server.catalog import Catalog, CatalogEntry
 from gef_mcp.server.sessions import Session, SessionManager
+
+_SEVERITY = {
+    policy.READ: 0,
+    policy.FS_WRITE: 1,
+    policy.MUTATE: 2,
+    policy.PROCESS: 3,
+    policy.HOST: 4,
+}
+
+
+def _most_severe(*classes: str | None) -> str:
+    best = policy.READ
+    for candidate in classes:
+        if candidate is None:
+            continue
+        if _SEVERITY.get(candidate, 5) > _SEVERITY.get(best, 5):
+            best = candidate
+    return best
+
+
+def _resolve_entry(catalog: Catalog, command: str) -> CatalogEntry | None:
+    """Longest catalog name that prefixes the command line, so subcommands match."""
+    tokens = command.split()
+    for size in range(len(tokens), 0, -1):
+        entry = catalog.get(" ".join(tokens[:size]))
+        if entry is not None:
+            return entry
+    return None
 
 
 class Tools:
     def __init__(self, mgr: SessionManager, *, max_bytes: int = output.DEFAULT_MAX_BYTES,
-                 audit: policy.AuditLog | None = None) -> None:
+                 audit: policy.AuditLog | None = None,
+                 artifacts_root: Path | None = None) -> None:
         self._mgr = mgr
         self._max_bytes = max_bytes
         self._audit = audit if audit is not None else policy.AuditLog()
+        self._artifacts_root = Path(artifacts_root) if artifacts_root is not None else None
         self._catalogs: dict[str, tuple[int, Catalog]] = {}
 
     # -- helpers -----------------------------------------------------------
@@ -117,22 +148,56 @@ class Tools:
             )
         return output.envelope(state=state, payload=asdict(entry), hints=[])
 
+    def _confine(self, command: str) -> str | None:
+        """Keep fs-write arguments inside the declared artifacts root."""
+        root = self._artifacts_root
+        if root is None:
+            return "fs-write needs an artifacts root; set GEF_MCP_ARTIFACTS"
+        root = root.resolve()
+        for token in command.split():
+            if token.startswith("-"):
+                continue
+            if "/" not in token and not token.startswith("~"):
+                continue
+            candidate = Path(token).expanduser()
+            if not candidate.is_absolute():
+                candidate = root / candidate
+            resolved = candidate.resolve()
+            if resolved != root and root not in resolved.parents:
+                return f"path {token} is outside the artifacts root {root}"
+        return None
+
     def gef_run(self, command: str, allow_mutation: bool = False,
                 timeout: float | None = None, session: str | None = None) -> dict:
         sess = self._session(session)
         state = self._state(sess)
-        entry = self._catalog(sess).get(command)
-        classification = policy.classify_gef_command(
-            name=command,
-            syntax=entry.syntax if entry else "",
-            doc=entry.doc if entry else "",
-        )
+        catalog = self._catalog(sess)
+
+        entry = _resolve_entry(catalog, command)
+        verb_class = policy.classify_gdb_command(command)
+        if entry is None:
+            if verb_class is None:
+                return self._deny(
+                    sess, state, "gef_run", {"command": command}, "denied",
+                    "not a known GEF command and not an allowlisted GDB verb; "
+                    "use gef_search_commands to find the right command",
+                )
+            classification = verb_class
+        else:
+            classification = _most_severe(entry.policy_class, verb_class)
+
         try:
             policy.check(classification, granted=sess.capabilities,
                          allow_mutation=allow_mutation)
         except policy.PolicyError as exc:
             return self._deny(sess, state, "gef_run", {"command": command},
                               exc.code, exc.message)
+
+        if classification == policy.FS_WRITE:
+            problem = self._confine(command)
+            if problem is not None:
+                return self._deny(sess, state, "gef_run", {"command": command},
+                                  "path", problem)
 
         params: dict[str, Any] = {"command": command}
         if timeout:

@@ -9,6 +9,12 @@ ENTRIES = [
      "preconditions": {"requires_running": True, "requires_kernel": False,
                        "requires_arch_set": False, "required_modes": [], "excluded_modes": [],
                        "required_archs": [], "excluded_archs": [], "modules": [], "timeout": None}},
+    {"name": "patch", "aliases": [], "category": "03-d. Memory - Patch",
+     "summary": "Patch memory.", "doc": "", "example": "", "note": "", "syntax": "",
+     "schema": {"type": "object", "properties": {}},
+     "preconditions": {"requires_running": True, "requires_kernel": False,
+                       "requires_arch_set": False, "required_modes": [], "excluded_modes": [],
+                       "required_archs": [], "excluded_archs": [], "modules": [], "timeout": None}},
 ]
 
 
@@ -18,7 +24,7 @@ def make_tools(responses=None, capabilities=frozenset({"read"})):
                              "running": True, "kernel": False})
     agent.start()
     mgr = SessionManager(agent_path=None, capabilities=capabilities)
-    session = mgr.attach_remote(agent.path, agent.token)
+    session = mgr.attach_remote(agent.path, agent.token, capabilities=capabilities)
     return Tools(mgr), agent, session
 
 

@@ -10,6 +10,7 @@ audited, and a curated override table can pin individual commands later.
 from __future__ import annotations
 
 import re
+from collections import deque
 from typing import Iterable
 
 READ = "read"
@@ -79,12 +80,44 @@ _ORDERED = (
     (MUTATE, _MUTATE_PATTERNS),
 )
 
+# Curated overrides for commands whose danger is not visible in their name or
+# syntax. The marker scan cannot see that `stub` writes target memory or that
+# `ropper` shells out, so these are pinned explicitly and the verdict is
+# exposed on every catalog entry.
+_OVERRIDES = {
+    "stub": MUTATE,
+    "load-file": MUTATE,
+    "kmod-load": HOST,
+    "ropper": HOST,
+    "rp": HOST,
+    "saveo": FS_WRITE,
+    "vmlinux-to-elf-apply": FS_WRITE,
+    "dump-image": FS_WRITE,
+    "heap dump-image": FS_WRITE,
+    "proc-dump": FS_WRITE,
+    "highmem-dump": FS_WRITE,
+}
+
+_OVERRIDE_KEYS = sorted(_OVERRIDES, key=len, reverse=True)
+
+
+def _override_for(name: str) -> str | None:
+    lowered = (name or "").strip().lower()
+    for key in _OVERRIDE_KEYS:
+        if lowered == key or lowered.startswith(key + " "):
+            return _OVERRIDES[key]
+    return None
+
 
 def classify_gef_command(name: str, syntax: str = "", doc: str = "") -> str:
     """Classify a GEF command from its name and syntax.
 
     ``doc`` is accepted for interface symmetry and intentionally ignored.
     """
+    override = _override_for(name)
+    if override is not None:
+        return override
+
     text = f"{name} {syntax}".lower()
     for classification, patterns in _ORDERED:
         if any(pattern.search(text) for pattern in patterns):
@@ -103,10 +136,19 @@ GDB_READ_VERBS = frozenset({
 })
 GDB_PROCESS_VERBS = frozenset({
     "until", "step", "stepi", "next", "nexti", "continue", "run",
-    "attach", "detach", "kill", "finish", "advance", "return",
+    "attach", "detach", "kill", "finish", "advance", "return", "target",
 })
 GDB_MUTATE_VERBS = frozenset({"call", "jump", "set"})
 GDB_HOST_VERBS = frozenset({"python", "shell", "source", "dump", "define", "eval"})
+
+# GDB accepts abbreviations; denying `b main` while allowing `break main` would
+# read as arbitrary to a model, so the common ones resolve to their full verb.
+_GDB_ABBREVIATIONS = {
+    "c": "continue", "b": "break", "tb": "tbreak", "att": "attach",
+    "n": "next", "s": "step", "si": "stepi", "ni": "nexti", "fin": "finish",
+    "r": "run", "k": "kill", "d": "delete", "disas": "disassemble",
+    "f": "frame", "l": "list",
+}
 
 GEF_READ_SUBCOMMANDS = frozenset({
     "help", "status", "version", "arch-list", "avail-comm-list",
@@ -119,7 +161,7 @@ def classify_gdb_command(command: str) -> str | None:
     match = _VERB.match(command or "")
     if not match:
         return None
-    verb = match.group(1).lower()
+    verb = _GDB_ABBREVIATIONS.get(match.group(1).lower(), match.group(1).lower())
 
     if verb == "gef":
         parts = (command or "").split()
@@ -129,6 +171,13 @@ def classify_gdb_command(command: str) -> str | None:
         if sub == "config":
             return HOST
         return None
+
+    if verb in ("print", "p"):
+        # `print foo()` calls code in the inferior, which is a target mutation
+        # whatever the verb looks like.
+        parts = (command or "").split(None, 1)
+        expression = parts[1] if len(parts) > 1 else ""
+        return MUTATE if "(" in expression else READ
 
     if verb in GDB_READ_VERBS:
         return READ
@@ -170,10 +219,10 @@ def check(classification: str, *, granted: Iterable[str], allow_mutation: bool) 
 
 
 class AuditLog:
-    """In-memory record of every non-read call."""
+    """Bounded in-memory record of every non-read call."""
 
-    def __init__(self) -> None:
-        self._entries: list[dict] = []
+    def __init__(self, maxlen: int = 1000) -> None:
+        self._entries: deque = deque(maxlen=maxlen)
 
     def record(self, session_id: str, tool: str, arguments: dict, outcome: str) -> None:
         self._entries.append({

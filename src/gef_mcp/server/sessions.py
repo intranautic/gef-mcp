@@ -90,14 +90,23 @@ class SessionManager:
             process=process,
         ))
 
-    def attach_remote(self, socket_path: str, token: str) -> Session:
+    def attach_remote(self, socket_path: str, token: str,
+                      *, capabilities: Iterable[str] | None = None) -> Session:
+        """Attach to a human's agent.
+
+        A remote session defaults to read-only: the server's capabilities were
+        granted for sessions it owns, and a human's live debugger has not
+        consented to anything more. An explicit grant must be passed by the
+        caller; the MCP tool surface never does.
+        """
         client = AgentClient(str(socket_path), token)
         hello = client.connect()
         return self._register(Session(
             id=uuid.uuid4().hex[:12],
             kind="remote",
             client=client,
-            capabilities=self._capabilities,
+            capabilities=frozenset(capabilities) if capabilities is not None
+            else frozenset({"read"}),
             hello=hello,
         ))
 

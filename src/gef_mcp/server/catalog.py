@@ -10,6 +10,8 @@ import re
 from dataclasses import dataclass
 from typing import Any
 
+from gef_mcp.server import policy
+
 _TOKEN = re.compile(r"[a-z0-9_]+")
 
 
@@ -25,20 +27,26 @@ class CatalogEntry:
     syntax: str
     schema: dict
     preconditions: dict
+    policy_class: str
 
     @classmethod
     def from_dict(cls, data: dict) -> "CatalogEntry":
+        name = data.get("name", "") or ""
+        syntax = data.get("syntax", "") or ""
+        doc = data.get("doc", "") or ""
         return cls(
-            name=data.get("name", "") or "",
+            name=name,
             aliases=list(data.get("aliases") or []),
             category=data.get("category", "") or "",
             summary=data.get("summary", "") or "",
-            doc=data.get("doc", "") or "",
+            doc=doc,
             example=data.get("example", "") or "",
             note=data.get("note", "") or "",
-            syntax=data.get("syntax", "") or "",
+            syntax=syntax,
             schema=data.get("schema") or {},
             preconditions=data.get("preconditions") or {},
+            policy_class=data.get("policy_class")
+            or policy.classify_gef_command(name, syntax, doc),
         )
 
 

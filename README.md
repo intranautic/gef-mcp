@@ -27,19 +27,32 @@ venv next to `gef.py`. Your own GEF — `~/.gdbinit`, `~/.gef.rc`, `~/.gef/` and
 
 ### MCP client configuration
 
-For OpenCode, run the installer:
+There is one command, `gef-mcp`. With no arguments it serves over stdio (that is
+how MCP clients launch it); these subcommands manage the install around it:
 
 ```bash
-uv run gef-mcp-install-opencode
+gef-mcp doctor                       # PASS/WARN/FAIL diagnostics for the whole install
+gef-mcp install opencode             # register with OpenCode
+gef-mcp install claude-code codex    # ...or several clients at once
+gef-mcp install antigravity-cli cursor gemini-cli
 ```
 
-It starts the server through the `mcp` package's stdio client and checks that all ten
-tools answer, then merges a `mcp.servers.gef-mcp` entry into the OpenCode global config
-(`~/.config/opencode/opencode.json`, or the Windows user's config when run from WSL,
-wrapped in `wsl.exe`). Existing settings are preserved and the old file is kept as
-`.bak`. Use `--config PATH`, `--name`, `--interpreter`, `--capabilities CSV`, or
+Supported agents: `opencode`, `claude-code`, `codex`, `antigravity-cli` (alias
+`agy`), `cursor`, `gemini-cli`. Clients with a native MCP management CLI
+(Claude Code, Codex) are delegated to when their binary is present; the rest
+get a direct global-config merge (`mcp.servers` for OpenCode, `mcpServers` for
+Antigravity/Cursor/Gemini, `[mcp_servers.gef-mcp]` TOML for Codex), preserving
+every other setting and keeping the old file as `.bak`. When run from WSL
+against a Windows-side config or binary, the command is wrapped in `wsl.exe`.
+Use `--config PATH`, `--name`, `--interpreter`, `--capabilities CSV`, or
 `--no-verify` to override the defaults. The default grant is
 `read,process-control,mutate-target,fs-write` (see Safety).
+
+`gef-mcp doctor` checks (one PASS/WARN/FAIL line each): Python ≥3.14, the
+official `mcp` SDK, `gdb`, the agent shim, the managed GEF instance, the
+capability grant, a live MCP handshake over stdio (`--quick` skips it), and
+whether each supported agent is detected and already has `gef-mcp` registered.
+It exits non-zero only on a core FAIL.
 
 ### Attaching to a GDB you already have open
 

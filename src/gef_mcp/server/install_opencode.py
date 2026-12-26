@@ -1,98 +1,51 @@
-"""Install gef-mcp into an OpenCode configuration.
+"""OpenCode install helper (kept for compatibility).
 
-The server is first started through the ``mcp`` package's own stdio client and
-asked for its tool list, so a config is never written for a server that cannot
-start. The entry is then merged into ``mcp.servers`` (OpenCode V2) in the global
-config, preserving every other setting and leaving a ``.bak`` of the old file.
-
-Run as ``gef-mcp-install-opencode`` or ``python -m gef_mcp.server.install_opencode``.
+The supported command is now the unified ``gef-mcp install opencode`` (see
+``gef_mcp.server.install`` / ``gef_mcp.server.cli``); there is deliberately no
+separate ``gef-mcp-install-opencode`` console command. This module remains
+the importable OpenCode-specific surface other code and tests use.
 """
 
 from __future__ import annotations
 
 import argparse
-import asyncio
 import json
 import os
-import shlex
 import shutil
-import subprocess
 import sys
 from pathlib import Path
 
-NAME = "gef-mcp"
+from gef_mcp.server import install as _install
+from gef_mcp.server.install import (
+  DEFAULT_CAPABILITIES,
+  NAME,
+  VerifyError,
+  build_launch,
+  verify_stdio,
+)
 
-# Installed servers grant full target control to owned/attached sessions.
-# host escapes stay out unless the operator passes --capabilities.
-DEFAULT_CAPABILITIES = "read,process-control,mutate-target,fs-write"
+build_command = build_launch
+__all__ = [
+  "DEFAULT_CAPABILITIES",
+  "NAME",
+  "VerifyError",
+  "build_command",
+  "candidate_configs",
+  "find_config",
+  "install_opencode",
+  "main",
+  "verify_stdio",
+]
 
-
-class VerifyError(Exception):
-  """The server did not complete an MCP handshake."""
-
-
-def build_command(
-  interpreter: str,
-  *,
-  windows: bool,
-  wsl: str = "wsl.exe",
-  capabilities: str | None = None,
-) -> list[str]:
-  """The command array OpenCode should run.
-
-  On Windows the server lives in WSL, so OpenCode launches it through
-  ``wsl.exe`` and the capabilities env var is inlined in the bash command
-  (WSL does not reliably propagate it from the Windows process environment).
-  A config inside WSL runs the interpreter directly and carries the grant in
-  the entry's ``environment`` block instead (see install_opencode).
-  ``capabilities=None`` means DEFAULT_CAPABILITIES; "" means no grant beyond
-  the server's own defaults.
-  """
-  if capabilities is None:
-    capabilities = DEFAULT_CAPABILITIES
-  env_prefix = f"GEF_MCP_CAPABILITIES={capabilities} " if capabilities else ""
-  if windows:
-    return [
-      wsl,
-      "-e",
-      "bash",
-      "-lc",
-      f"{env_prefix}exec {shlex.quote(interpreter)} -m gef_mcp.server.app",
-    ]
-  return [interpreter, "-m", "gef_mcp.server.app"]
+_SPEC = _install.AGENTS["opencode"]
 
 
 def candidate_configs(home: Path) -> list[Path]:
-  base = home / ".config" / "opencode"
-  return [base / "opencode.json", base / "opencode.jsonc"]
+  return _install.candidate_configs(_SPEC, home)
 
 
 def _windows_user_configs() -> list[Path]:
-  out: list[Path] = []
-  try:
-    home = subprocess.run(
-      ["cmd.exe", "/c", "echo", "%USERPROFILE%"],
-      capture_output=True,
-      text=True,
-      timeout=5,
-    )
-    raw = home.stdout.strip()
-    if raw and "%" not in raw:
-      converted = subprocess.run(
-        ["wslpath", "-u", raw], capture_output=True, text=True, timeout=5
-      )
-      if converted.returncode == 0 and converted.stdout.strip():
-        out.extend(candidate_configs(Path(converted.stdout.strip())))
-  except Exception:
-    pass
-  for path in sorted(Path("/mnt/c/Users").glob("*/.config/opencode/opencode.json*")):
-    if path.suffix == ".json" or path.suffix == ".jsonc":
-      if not path.name.endswith(".bak") and path.name in (
-        "opencode.json",
-        "opencode.jsonc",
-      ):
-        out.append(path)
-  return out
+  return _install.windows_candidates(_SPEC)
 
 
 def find_config(explicit: str | None = None, home: Path | None = None) -> Path:
@@ -111,30 +64,6 @@ def find_config(explicit: str | None = None, home: Path | None = None) -> Path:
   return candidates[0]
 
 
-async def _verify(command: list[str], timeout: float) -> list[str]:
-  from mcp.client.session import ClientSession
-  from mcp.client.stdio import StdioServerParameters, stdio_client
-
-  params = StdioServerParameters(command=command[0], args=command[1:])
-
-  async def handshake() -> list[str]:
-    async with stdio_client(params) as (read, write):
-      async with ClientSession(read, write) as session:
-        await session.initialize()
-        tools = await session.list_tools()
-        return [tool.name for tool in tools.tools]
-
-  return await asyncio.wait_for(handshake(), timeout=timeout)
-
-
-def verify_stdio(command: list[str], timeout: float = 30.0) -> list[str]:
-  """Start the server over stdio with the mcp client and return its tool names."""
-  try:
-    return asyncio.run(_verify(command, timeout))
-  except Exception as exc:
-    raise VerifyError(f"server did not complete an MCP handshake: {exc}") from exc
-
-
 def install_opencode(
   config_path: str | Path | None = None,
   *,
@@ -149,20 +78,27 @@ def install_opencode(
 ) -> dict:
   """Verify the server and merge it into the OpenCode config.
 
+  With no explicit ``command`` this delegates to the unified installer.
   ``capabilities=None`` writes no grant (the server's own defaults apply);
   pass a CSV such as DEFAULT_CAPABILITIES to pin the grant in the config.
   On Windows it must already be inlined in ``command`` by build_command.
   """
-  path = Path(config_path) if config_path is not None else find_config()
-  if windows is None:
-    windows = str(path).startswith("/mnt/")
   if command is None:
-    command = build_command(
-      interpreter or sys.executable,
+    return _install.install_agent(
+      "opencode",
+      name=name,
+      config_path=config_path,
+      interpreter=interpreter,
       windows=windows,
       wsl=wsl,
       capabilities=capabilities,
+      verify=verify,
+      timeout=timeout,
     )
+
+  path = Path(config_path) if config_path is not None else find_config()
+  if windows is None:
+    windows = str(path).startswith("/mnt/")
 
   tools: list[str] = []
   if verify:
@@ -191,8 +127,9 @@ def install_opencode(
 
 
 def main(argv: list[str] | None = None) -> int:
+  """Legacy module entry point; delegates to ``gef-mcp install opencode``."""
   parser = argparse.ArgumentParser(
-    prog="gef-mcp-install-opencode",
+    prog="gef-mcp install opencode",
     description="Register gef-mcp as a local MCP server in OpenCode.",
   )
   parser.add_argument("--config", help="OpenCode config file to edit")
@@ -213,35 +150,25 @@ def main(argv: list[str] | None = None) -> int:
   )
   args = parser.parse_args(argv)
 
-  path = Path(args.config) if args.config else find_config()
-  windows = args.windows or str(path).startswith("/mnt/")
-  command = build_command(
-    args.interpreter or sys.executable,
-    windows=windows,
-    capabilities=args.capabilities,
-  )
+  from gef_mcp.server.cli import main as cli_main
 
-  try:
-    result = install_opencode(
-      config_path=path,
-      name=args.name,
-      command=command,
-      interpreter=args.interpreter,
-      windows=windows,
-      verify=not args.no_verify,
-      capabilities=args.capabilities,
-    )
-  except VerifyError as exc:
-    print(f"not installing: {exc}", file=sys.stderr)
-    return 1
-
-  print(f"installed {result['name']} into {result['config']}")
-  print(f"  capabilities: {args.capabilities}")
-  print(f"  command: {' '.join(result['command'])}")
-  if result["tools"]:
-    print(f"  verified: {len(result['tools'])} tools")
-  print("check with: opencode mcp list")
-  return 0
+  cli_argv = [
+    "install",
+    "opencode",
+    "--name",
+    args.name,
+    "--capabilities",
+    args.capabilities,
+  ]
+  if args.config:
+    cli_argv += ["--config", args.config]
+  if args.interpreter:
+    cli_argv += ["--interpreter", args.interpreter]
+  if args.windows:
+    cli_argv.append("--windows")
+  if args.no_verify:
+    cli_argv.append("--no-verify")
+  return cli_main(cli_argv)
 
 
 if __name__ == "__main__":

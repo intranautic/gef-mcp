@@ -175,7 +175,8 @@ def default_artifacts_root() -> Path:
   return base / "artifacts"
 
 
-def main() -> None:
+def serve_stdio() -> None:
+  """Run the MCP server over stdio (the default `gef-mcp` behaviour)."""
   artifacts = os.environ.get("GEF_MCP_ARTIFACTS") or str(default_artifacts_root())
   try:
     Path(artifacts).mkdir(parents=True, exist_ok=True)
@@ -192,5 +193,12 @@ def main() -> None:
     manager.close_all()
 
 
+def main(argv: list[str] | None = None) -> int:
+  """Single entry point: `gef-mcp [serve|install <agent>|doctor]`."""
+  from gef_mcp.server.cli import main as cli_main
+
+  return cli_main(argv)
+
+
 if __name__ == "__main__":
-  main()
+  raise SystemExit(main())

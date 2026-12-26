@@ -7,7 +7,6 @@ dependencies = ["mcp>=2.0"]
 
 [project.scripts]
 gef-mcp = "gef_mcp.server.app:main"
-gef-mcp-install-opencode = "gef_mcp.server.install_opencode:main"
 
 [dependency-groups]
 dev = ["pytest>=9", "mcp>=2.0"]

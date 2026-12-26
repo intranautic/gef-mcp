@@ -19,8 +19,21 @@ from gef_mcp.server import provision
 from gef_mcp.server.client import AgentClient
 
 
+def _tail(path: Path, lines: int = 20) -> str:
+    """Last lines of a log file, so a failed start is diagnosable."""
+    try:
+        content = path.read_text(errors="replace").splitlines()
+    except OSError:
+        return "(no gdb output captured)"
+    return "\n".join(content[-lines:]) or "(no gdb output captured)"
+
+
 class SessionError(Exception):
     """A session could not be created."""
+
+    def __init__(self, message: str, session_id: str | None = None) -> None:
+        super().__init__(message)
+        self.session_id = session_id
 
 
 @dataclass
@@ -31,6 +44,7 @@ class Session:
     capabilities: frozenset
     hello: dict
     process: subprocess.Popen | None = None
+    instance: Any = None
 
 
 class SessionManager:
@@ -40,10 +54,12 @@ class SessionManager:
         home: Path | None = None,
         capabilities: Iterable[str] = frozenset({"read"}),
         agent_path: Path | None = None,
+        startup_timeout: float = 90.0,
     ) -> None:
         self._home = Path(home) if home is not None else None
         self._capabilities = frozenset(capabilities)
         self._agent_path = Path(agent_path) if agent_path is not None else None
+        self._startup_timeout = startup_timeout
         self._sessions: dict[str, Session] = {}
         self._current: str | None = None
 
@@ -64,23 +80,44 @@ class SessionManager:
         if args:
             command.extend(str(a) for a in args)
 
-        # stdin stays open: GDB must sit at its prompt for post_event to run.
-        process = subprocess.Popen(
-            command,
-            env={**os.environ, **env},
-            stdin=subprocess.PIPE,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            start_new_session=True,
-        )
-
         socket_path = provision.session_socket_path(instance, session_id)
         token_path = provision.session_token_path(instance, session_id)
-        self._await_files(process, [socket_path, token_path], timeout=90.0)
-        token = token_path.read_text().strip()
+        log_path = token_path.parent / "gdb.log"
 
-        client = AgentClient(str(socket_path), token)
-        hello = client.connect()
+        # stdin stays open: GDB must sit at its prompt for post_event to run.
+        # stderr goes to a file so a failed start is diagnosable.
+        log_file = open(log_path, "w")
+        try:
+            process = subprocess.Popen(
+                command,
+                env={**os.environ, **env},
+                stdin=subprocess.PIPE,
+                stdout=subprocess.DEVNULL,
+                stderr=log_file,
+                start_new_session=True,
+            )
+        except OSError as exc:
+            log_file.close()
+            provision.remove_session_files(instance, session_id)
+            raise SessionError(f"could not start gdb: {exc}", session_id=session_id) from exc
+
+        try:
+            self._await_files(process, [socket_path, token_path],
+                              timeout=self._startup_timeout)
+            token = token_path.read_text().strip()
+            if not token:
+                raise SessionError("the agent wrote an empty token file",
+                                   session_id=session_id)
+            client = AgentClient(str(socket_path), token)
+            hello = client.connect()
+        except Exception as exc:
+            log_file.close()
+            self._terminate(process)
+            provision.remove_session_files(instance, session_id)
+            tail = _tail(log_path)
+            raise SessionError(f"{exc}\ngdb output:\n{tail}", session_id=session_id) from exc
+
+        log_file.close()
         return self._register(Session(
             id=session_id,
             kind="owned",
@@ -88,6 +125,7 @@ class SessionManager:
             capabilities=self._capabilities,
             hello=hello,
             process=process,
+            instance=instance,
         ))
 
     def attach_remote(self, socket_path: str, token: str,
@@ -133,17 +171,24 @@ class SessionManager:
             return
         session.client.close()
         if session.process is not None:
-            try:
-                session.process.stdin.close()
-            except Exception:
-                pass
-            session.process.terminate()
-            try:
-                session.process.wait(timeout=3)
-            except subprocess.TimeoutExpired:
-                session.process.kill()
+            self._terminate(session.process)
+        if session.instance is not None:
+            provision.remove_session_files(session.instance, session.id)
         if self._current == session_id:
             self._current = next(iter(self._sessions), None)
+
+    @staticmethod
+    def _terminate(process: subprocess.Popen) -> None:
+        try:
+            if process.stdin is not None:
+                process.stdin.close()
+        except Exception:
+            pass
+        process.terminate()
+        try:
+            process.wait(timeout=3)
+        except subprocess.TimeoutExpired:
+            process.kill()
 
     def close_all(self) -> None:
         for session_id in list(self._sessions):

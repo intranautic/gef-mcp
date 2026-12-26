@@ -87,6 +87,44 @@ def test_session_init_starts_the_agent_and_writes_a_private_token(tmp_path):
     assert "0o600" in text
 
 
+def test_a_moved_checkout_is_reported_not_silently_repinned(tmp_path):
+    src = make_source_repo(tmp_path)
+    home = tmp_path / "home"
+    first = provision.ensure_instance(home, repo_url=str(src), runner=_no_venv_runner)
+
+    env = {**os.environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@e",
+           "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@e"}
+    subprocess.run(["git", "commit", "-q", "--allow-empty", "-m", "drift"],
+                   cwd=first.repo, check=True, env=env)
+
+    with pytest.raises(provision.ProvisionError) as exc:
+        provision.ensure_instance(home, repo_url=str(src), runner=_no_venv_runner)
+    assert "pin" in str(exc.value).lower() or "lock" in str(exc.value).lower()
+    assert provision.read_lock(home)["commit"] == first.commit
+
+
+def test_session_init_configures_gef_before_serving(tmp_path):
+    src = make_source_repo(tmp_path)
+    home = tmp_path / "home"
+    inst = provision.ensure_instance(home, repo_url=str(src), runner=_no_venv_runner)
+    text = provision.write_session_init(inst, "s1", tmp_path / "agent.py").read_text()
+    assert text.index("gef config context.enable False") < text.index("loader.serve")
+
+
+def test_session_files_can_be_removed(tmp_path):
+    src = make_source_repo(tmp_path)
+    home = tmp_path / "home"
+    inst = provision.ensure_instance(home, repo_url=str(src), runner=_no_venv_runner)
+    provision.session_env(inst, "s1")
+    provision.write_session_init(inst, "s1", tmp_path / "agent.py")
+    assert (home / "tmp" / "s1").exists()
+
+    provision.remove_session_files(inst, "s1")
+    assert not (home / "tmp" / "s1").exists()
+    assert not (home / "init" / "s1.gdb").exists()
+    assert not (home / "rc" / "s1.gef.rc").exists()
+
+
 def test_dependency_install_is_per_package_and_recorded(tmp_path):
     """One unbuildable package must not cost us the others."""
     src = make_source_repo(tmp_path)

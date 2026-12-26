@@ -139,6 +139,13 @@ def ensure_instance(
     commit = (getattr(result, "stdout", "") or "").strip()
 
     existing = read_lock(root) or {}
+    pinned = existing.get("commit")
+    if pinned and pinned != commit and ref is None:
+        raise ProvisionError(
+            f"{repo} is at {commit} but gef.lock pins {pinned}; "
+            "pass an explicit ref to move the pin instead of drifting"
+        )
+
     deps = existing.get("deps", "unknown")
     if not python.exists() or not isinstance(deps, dict):
         deps = _create_venv(venv, python, runner)
@@ -183,6 +190,21 @@ def session_token_path(instance: GefInstance, session_id: str) -> Path:
     return instance.root / "tmp" / session_id / "agent.token"
 
 
+def remove_session_files(instance: GefInstance, session_id: str) -> None:
+    """Delete everything one session created, so a failure leaves no trace."""
+    import shutil
+
+    tmp = instance.root / "tmp" / session_id
+    if tmp.exists():
+        shutil.rmtree(tmp, ignore_errors=True)
+    for path in (instance.root / "init" / f"{session_id}.gdb",
+                 instance.root / "rc" / f"{session_id}.gef.rc"):
+        try:
+            path.unlink()
+        except FileNotFoundError:
+            pass
+
+
 def write_session_init(instance: GefInstance, session_id: str, agent_path: Path) -> Path:
     """Write the GDB init file for one owned session and return its path.
 
@@ -206,13 +228,15 @@ def write_session_init(instance: GefInstance, session_id: str, agent_path: Path)
         "python Gef.main()",
         f"python import sys; sys.path.insert(0, {str(agent_path.parent)!r})",
         f"source {agent_path}",
+        # configure our own instance before the bridge goes live, so a session
+        # is never reachable half-configured
+        "gef config context.enable False",
+        "gef config gef.disable_color True",
+        "gef config gef.always_no_pager True",
         "python from gef_mcp.agent import loader",
         f"python _gef_mcp_sock, _gef_mcp_token = loader.serve({str(socket_path)!r}, None)",
         f"python open({str(token_path)!r}, 'w').write(_gef_mcp_token)",
         f"python __import__('os').chmod({str(token_path)!r}, 0o600)",
-        "gef config context.enable False",
-        "gef config gef.disable_color True",
-        "gef config gef.always_no_pager True",
     ]
     path.write_text("\n".join(lines) + "\n")
     return path

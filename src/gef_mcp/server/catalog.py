@@ -75,7 +75,8 @@ def _score(entry: CatalogEntry, query_tokens: list) -> float:
 def _applicable(entry: CatalogEntry, state: dict) -> bool:
     """Would this command even run in the session's current state?"""
     pre = entry.preconditions or {}
-    if pre.get("requires_running") and state.get("running") is False:
+    present = state.get("target_present", state.get("running"))
+    if pre.get("requires_running") and present is False:
         return False
     required_modes = pre.get("required_modes") or []
     if required_modes and state.get("mode") not in required_modes:

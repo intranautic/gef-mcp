@@ -81,7 +81,10 @@ def _handler(method: str, params: dict) -> dict:
     if method == "ping":
         return {"pong": True}
     if method == "state":
-        return snapshot(_gdb, _find_gef_module())
+        state = snapshot(_gdb, _find_gef_module())
+        if _queue is not None:
+            state["executing"] = _queue.executing
+        return state
     if method == "introspect":
         registry = _registry()
         if registry is None:

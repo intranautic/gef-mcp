@@ -76,8 +76,9 @@ def build_server(tools: Tools):
 
     @server.tool(name="gef_search_commands",
                  description="Search GEF commands by intent; filtered to what can run now.")
-    def gef_search_commands(query: str, limit: int = 10, session: str | None = None) -> dict:
-        return tools.search_commands(query, limit=limit, session=session)
+    def gef_search_commands(query: str, limit: int = 10, offset: int = 0,
+                            session: str | None = None) -> dict:
+        return tools.search_commands(query, limit=limit, offset=offset, session=session)
 
     @server.tool(name="gef_command_detail",
                  description="Schema, example, caveats and preconditions for one GEF command.")

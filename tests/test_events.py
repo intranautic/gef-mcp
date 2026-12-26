@@ -39,6 +39,17 @@ def test_install_connects_hooks_and_pushes_json_safe_payloads():
     assert q.drain() == [{"kind": "stop", "data": {"reason": "SIGINT"}}]
 
 
+def test_queue_tracks_whether_the_target_is_executing():
+    gdb_mod = FakeGdb()
+    q = EventQueue()
+    install(gdb_mod, q)
+    assert q.executing is False
+    gdb_mod.events.connected["cont"](object())
+    assert q.executing is True
+    gdb_mod.events.connected["stop"](StopEvent())
+    assert q.executing is False
+
+
 def test_install_tolerates_missing_hooks():
     class Bare:
         pass

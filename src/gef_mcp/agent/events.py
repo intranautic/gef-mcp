@@ -14,6 +14,7 @@ class EventQueue:
 
     def __init__(self, maxlen: int = 1000) -> None:
         self._items: deque = deque(maxlen=maxlen)
+        self.executing = False
 
     def push(self, kind: str, data: dict) -> None:
         self._items.append({"kind": kind, "data": data})
@@ -43,12 +44,15 @@ def install(gdb_mod: Any, queue: EventQueue) -> None:
         return
 
     def on_stop(event: Any) -> None:
+        queue.executing = False
         queue.push("stop", {"reason": str(getattr(event, "stop_signal", "") or "")})
 
     def on_cont(event: Any) -> None:
+        queue.executing = True
         queue.push("resume", {})
 
     def on_exited(event: Any) -> None:
+        queue.executing = False
         queue.push("exit", {"code": getattr(event, "exit_code", None)})
 
     def on_new_objfile(event: Any) -> None:

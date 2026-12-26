@@ -88,6 +88,9 @@ def snapshot(gdb_mod: Any, gef_mod: Any | None) -> dict:
     if arch is not None:
         arch = str(arch)
 
+    kernel = bool(_call(gef_mod, "is_in_kernel", False)) if gef_mod is not None else False
+    target_present = bool(pid) and mode != "none"
+
     return {
         "gdb_version": getattr(gdb_mod, "VERSION", None),
         "python_version": platform.python_version(),
@@ -96,7 +99,13 @@ def snapshot(gdb_mod: Any, gef_mod: Any | None) -> dict:
         "gef_temp_dir": getattr(gef_mod, "GEF_TEMP_DIR", None) if gef_mod is not None else None,
         "mode": mode,
         "arch": arch,
-        "running": bool(pid) and mode != "none" and thread_readable,
+        # `running` answers GEF's own question — is there a target to debug —
+        # while `executing` says whether it is currently running. The loader
+        # fills `executing` in from the event stream.
+        "running": target_present,
+        "target_present": target_present,
+        "executing": False,
+        "kernel": kernel,
         "pid": pid,
         "threads": threads,
         "inferiors": inferiors,

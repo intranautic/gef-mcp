@@ -148,6 +148,32 @@ def test_interrupt_cancels_the_agent():
         agent.stop()
 
 
+def test_search_is_paginated_and_long_fields_are_capped():
+    from gef_mcp.server.sessions import SessionManager
+    from tests.fake_agent import FakeAgent
+
+    long_entry = dict(ENTRIES[0])
+    long_entry["doc"] = "x" * 10_000
+    agent = FakeAgent(entries=[long_entry, dict(ENTRIES[1])],
+                      state={"gdb_version": "17.1", "mode": "userspace", "arch": "x86_64",
+                             "running": True, "kernel": False})
+    agent.start()
+    mgr = SessionManager(agent_path=None)
+    mgr.attach_remote(agent.path, agent.token)
+    tools = Tools(mgr)
+    try:
+        page = tools.search_commands("heap", limit=1, offset=0)
+        assert page["data"]["total"] >= 1
+        assert len(page["data"]["results"]) <= 1
+        assert "has_more" in page["data"]
+
+        detail = tools.command_detail("heap chunks")
+        assert len(detail["data"]["doc"]) <= 2000
+        assert detail["truncated"] is True
+    finally:
+        agent.stop()
+
+
 def test_catalog_is_not_refetched_while_the_version_is_unchanged():
     from gef_mcp.server.sessions import SessionManager
     from tests.fake_agent import FakeAgent

@@ -64,6 +64,21 @@ def test_snapshot_reports_mode_arch_and_target():
     assert s["breakpoints"] == []
 
 
+def test_snapshot_reports_kernel_and_target_presence():
+    s = snapshot(FakeGdb(), FakeGef())
+    assert s["kernel"] is False            # FakeGef has no is_in_kernel
+    assert s["target_present"] is True     # an inferior exists
+    assert s["executing"] is False         # nothing has resumed it
+
+
+def test_snapshot_reports_kernel_when_gef_says_so():
+    class KernelGef(FakeGef):
+        def is_in_kernel(self):
+            return True
+
+    assert snapshot(FakeGdb(), KernelGef())["kernel"] is True
+
+
 def test_snapshot_survives_missing_gef_helpers():
     s = snapshot(FakeGdb(), object())
     assert s["mode"] == "unknown"

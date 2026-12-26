@@ -44,6 +44,20 @@ def _resolve_entry(catalog: Catalog, command: str) -> CatalogEntry | None:
     return None
 
 
+_FIELD_CAP = 2000
+
+
+def _cap_entry_fields(payload: dict) -> bool:
+    """Keep one entry's prose bounded; returns True if anything was clipped."""
+    truncated = False
+    for field in ("doc", "syntax", "note", "example"):
+        value = payload.get(field)
+        if isinstance(value, str) and len(value.encode("utf-8")) > _FIELD_CAP:
+            payload[field] = output.cap(value, _FIELD_CAP)["text"]
+            truncated = True
+    return truncated
+
+
 class Tools:
     def __init__(self, mgr: SessionManager, *, max_bytes: int = output.DEFAULT_MAX_BYTES,
                  audit: policy.AuditLog | None = None,
@@ -189,15 +203,31 @@ class Tools:
         state = self._state(sess)
         return output.envelope(state=state, payload=state, hints=[])
 
-    def search_commands(self, query: str, limit: int = 10, session: str | None = None) -> dict:
+    def search_commands(self, query: str, limit: int = 10, offset: int = 0,
+                        session: str | None = None) -> dict:
         sess = self._session(session)
         state = self._state(sess)
         catalog, error = self._catalog_or_error(sess, state)
         if error is not None:
             return error
-        results = catalog.search(query, state=state, limit=limit)
-        payload = {"query": query, "results": [asdict(entry) for entry in results]}
-        return output.envelope(state=state, payload=payload, hints=[])
+
+        matches = catalog.search(query, state=state, limit=100_000)
+        page = output.paginate(matches, offset=offset, limit=limit)
+        results = []
+        truncated = False
+        for entry in page["items"]:
+            payload = asdict(entry)
+            truncated = _cap_entry_fields(payload) or truncated
+            results.append(payload)
+
+        return output.envelope(
+            state=state,
+            payload={"query": query, "results": results, "offset": page["offset"],
+                     "limit": page["limit"], "total": page["total"],
+                     "has_more": page["has_more"]},
+            hints=[],
+            truncated=truncated,
+        )
 
     def command_detail(self, name: str, session: str | None = None) -> dict:
         sess = self._session(session)
@@ -212,7 +242,9 @@ class Tools:
                 payload={"error": "unknown command", "name": name},
                 hints=[],
             )
-        return output.envelope(state=state, payload=asdict(entry), hints=[])
+        payload = asdict(entry)
+        truncated = _cap_entry_fields(payload)
+        return output.envelope(state=state, payload=payload, hints=[], truncated=truncated)
 
     def _confine(self, command: str) -> str | None:
         """Keep fs-write arguments inside the declared artifacts root."""

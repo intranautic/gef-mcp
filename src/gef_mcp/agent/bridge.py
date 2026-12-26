@@ -11,6 +11,7 @@ while the main thread is blocked inside a command.
 
 from __future__ import annotations
 
+import logging
 import os
 import socket
 import threading
@@ -23,6 +24,8 @@ from gef_mcp.protocol import (
     hello_frame,
     response_frame,
 )
+
+log = logging.getLogger("gef_mcp.agent")
 
 
 class BridgeError(Exception):
@@ -111,12 +114,14 @@ class Bridge:
                     if not authed:
                         if message.get("type") == "auth" and message.get("token") == self._token:
                             authed = True
+                            log.info("client authenticated on %s", self._path)
                             # The hello is a static snapshot taken on the main
                             # thread before the bridge started: this thread must
                             # never call GDB.
                             if self._hello is not None:
                                 self._send(conn, write_lock, hello_frame(self._hello))
                             continue
+                        log.warning("auth rejected on %s", self._path)
                         self._send(conn, write_lock, error_frame(
                             str(message.get("id", "")), "auth", "invalid or missing token"))
                         return

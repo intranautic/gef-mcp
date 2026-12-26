@@ -65,6 +65,21 @@ def test_timeout_does_not_signal_a_command_that_already_finished():
     assert not cancelled.is_set()
 
 
+def test_rejected_auth_is_logged(caplog):
+    import logging
+
+    bridge, main, path = start_bridge(lambda m, p: {"ok": True})
+    with caplog.at_level(logging.WARNING, logger="gef_mcp.agent"):
+        s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        s.settimeout(5)
+        s.connect(path)
+        s.sendall(encode_frame(auth_frame("wrong")))
+        s.recv(65536)
+        s.close()
+    bridge.stop()
+    assert any("auth" in record.getMessage().lower() for record in caplog.records)
+
+
 def test_hello_frame_is_sent_after_auth():
     bridge, main, path = start_bridge(lambda m, p: {"ok": True},
                                       hello={"gdb_version": "17.1"})

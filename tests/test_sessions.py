@@ -27,6 +27,21 @@ def test_unknown_session_raises_keyerror():
         mgr.get("nope")
 
 
+def test_a_failed_start_cleans_up_after_itself():
+    from gef_mcp.server import provision
+    from gef_mcp.server.sessions import SessionError
+
+    mgr = SessionManager(agent_path=Path("/nonexistent/agent.py"), startup_timeout=2.0)
+    with pytest.raises(SessionError) as exc:
+        mgr.create_owned(program="/bin/true")
+
+    session_id = exc.value.session_id
+    assert mgr.sessions() == []
+    home = provision.default_home()
+    assert not (home / "tmp" / session_id).exists()
+    assert not (home / "init" / f"{session_id}.gdb").exists()
+
+
 @pytest.mark.integration
 def test_owned_session_spawns_gdb_against_managed_gef():
     home = os.environ.get("GEF_MCP_TEST_HOME")

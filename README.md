@@ -149,6 +149,17 @@ command output, raw errors, caller correlation IDs, transcript paths, or tokens.
 Recognized closed history is limited to seven days and 50 MiB; legacy files are
 never automatically removed.
 
+### Releases
+
+Cut a release from the GitHub UI: **Releases → Draft a new release**, create a
+`v*` tag matching the `version` in `pyproject.toml`, write notes, publish.
+Publishing runs the `release` workflow automatically: it builds the package
+with `python -m build`, validates it with `twine check`, checks the tag
+against the package version, uploads to PyPI via Trusted Publishing, and
+attaches the identical files to the release page. PyPI rejects duplicate
+versions, so bump `version` first. One-time PyPI trusted-publisher
+registration is documented in `.github/workflows/release.yml`.
+
 ### Known limitation
 
 `ropper` cannot be built on Python 3.14 — its `setup.py` uses `ast.Str`, removed in

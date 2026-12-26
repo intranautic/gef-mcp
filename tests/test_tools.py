@@ -109,6 +109,45 @@ def test_session_attach_list_and_close():
         agent.stop()
 
 
+def test_gef_run_always_sends_a_timeout():
+    tools, agent, session = make_tools()
+    try:
+        tools.gef_run("heap chunks")
+        method, params = agent.requests[-1]
+        assert method == "command"
+        assert params["timeout"] > 0
+    finally:
+        agent.stop()
+
+
+def test_gef_run_reports_a_hang_and_cancels_it():
+    from gef_mcp.server.sessions import SessionManager
+    from tests.fake_agent import FakeAgent
+
+    agent = FakeAgent(entries=ENTRIES, state={"gdb_version": "17.1"},
+                      hang_methods=("command",))
+    agent.start()
+    mgr = SessionManager(agent_path=None)
+    mgr.attach_remote(agent.path, agent.token)
+    tools = Tools(mgr, default_timeout=0.2, timeout_grace=0.3)
+    try:
+        env = tools.gef_run("heap chunks")
+        assert env["data"]["error"]["code"] == "timeout"
+        assert agent.cancel_calls >= 1
+    finally:
+        agent.stop()
+
+
+def test_interrupt_cancels_the_agent():
+    tools, agent, session = make_tools()
+    try:
+        env = tools.interrupt()
+        assert env["data"]["cancelled"] is True
+        assert agent.cancel_calls == 1
+    finally:
+        agent.stop()
+
+
 def test_catalog_is_not_refetched_while_the_version_is_unchanged():
     from gef_mcp.server.sessions import SessionManager
     from tests.fake_agent import FakeAgent
@@ -139,7 +178,7 @@ def test_build_server_registers_the_tools():
         names = {tool.name for tool in asyncio.run(server.list_tools())}
         assert names == {"gef_session_state", "gef_search_commands", "gef_command_detail",
                          "gef_run", "gdb_run", "gef_session_open", "gef_session_attach",
-                         "gef_session_list", "gef_session_close"}
+                         "gef_session_list", "gef_session_close", "gef_interrupt"}
         assert "gef_search_commands" in INSTRUCTIONS
     finally:
         agent.stop()

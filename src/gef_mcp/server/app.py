@@ -96,6 +96,11 @@ def build_server(tools: Tools):
     def gdb_run(command: str, allow_mutation: bool = False, session: str | None = None) -> dict:
         return tools.gdb_run(command, allow_mutation=allow_mutation, session=session)
 
+    @server.tool(name="gef_interrupt",
+                 description="Cancel whatever the session is doing; works while it is blocked.")
+    def gef_interrupt(session: str | None = None) -> dict:
+        return tools.interrupt(session)
+
     return server
 
 

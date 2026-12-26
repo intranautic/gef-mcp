@@ -45,6 +45,26 @@ def call(path, token, method, params, read_timeout=5.0):
     return frames[0]
 
 
+def test_timeout_does_not_signal_a_command_that_already_finished():
+    """A timer that fires after the answer must not interrupt the human's session."""
+    cancelled = threading.Event()
+
+    def handler(method, params):
+        return {"output": "done"}
+
+    bridge, main, path = start_bridge(handler, on_cancel=cancelled.set)
+    result = {}
+    t = threading.Thread(target=lambda: result.update(
+        call(path, "secret", "command", {"command": "vmmap", "timeout": 0.4})))
+    t.start()
+    main.drain()
+    t.join(5)
+    time.sleep(0.9)                       # let the timer fire after the answer
+    bridge.stop()
+    assert result["ok"] is True
+    assert not cancelled.is_set()
+
+
 def test_hello_frame_is_sent_after_auth():
     bridge, main, path = start_bridge(lambda m, p: {"ok": True},
                                       hello={"gdb_version": "17.1"})

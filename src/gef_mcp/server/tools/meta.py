@@ -47,12 +47,16 @@ def _resolve_entry(catalog: Catalog, command: str) -> CatalogEntry | None:
 class Tools:
     def __init__(self, mgr: SessionManager, *, max_bytes: int = output.DEFAULT_MAX_BYTES,
                  audit: policy.AuditLog | None = None,
-                 artifacts_root: Path | None = None) -> None:
+                 artifacts_root: Path | None = None,
+                 default_timeout: float = 120.0,
+                 timeout_grace: float = 5.0) -> None:
         self._mgr = mgr
         self._max_bytes = max_bytes
         self._audit = audit if audit is not None else policy.AuditLog()
         self._artifacts_root = Path(artifacts_root) if artifacts_root is not None else None
-        self._catalogs: dict[str, tuple[int, Catalog]] = {}
+        self._default_timeout = default_timeout
+        self._timeout_grace = timeout_grace
+        self._catalogs: dict[str, tuple[Any, Catalog]] = {}
 
     # -- helpers -----------------------------------------------------------
 
@@ -86,18 +90,45 @@ class Tools:
                 hints=[],
             )
 
-    def _deny(self, session: Session, state: dict, tool: str, arguments: dict,
-              code: str, message: str) -> dict:
-        self._audit.record(session.id, tool, arguments, "denied")
+    def _fail(self, session: Session, state: dict, tool: str, arguments: dict,
+              code: str, message: str, outcome: str = "error") -> dict:
+        self._audit.record(session.id, tool, arguments, outcome)
         return output.envelope(
             state=state,
             payload={"error": {"code": code, "message": message}},
             hints=[],
         )
 
+    def _deny(self, session: Session, state: dict, tool: str, arguments: dict,
+              code: str, message: str) -> dict:
+        return self._fail(session, state, tool, arguments, code, message, outcome="denied")
+
+    def _cancel(self, session: Session) -> None:
+        try:
+            session.client.request("cancel", {}, timeout=self._timeout_grace + 2.0)
+        except Exception:
+            pass
+
     def _run(self, session: Session, state: dict, tool: str, command: str,
              params: dict, classification: str) -> dict:
-        result = session.client.request("command", params)
+        effective = float(params.get("timeout", self._default_timeout))
+        try:
+            result = session.client.request("command", params,
+                                            timeout=effective + self._timeout_grace)
+        except TimeoutError:
+            self._cancel(session)
+            return self._fail(session, state, tool, {"command": command}, "timeout",
+                              f"command did not return within {effective:.0f}s and was cancelled")
+        except AgentError as exc:
+            if exc.code == "timeout":
+                return self._fail(session, state, tool, {"command": command},
+                                  "timeout", exc.message)
+            return self._fail(session, state, tool, {"command": command},
+                              exc.code, exc.message)
+        except OSError as exc:
+            return self._fail(session, state, tool, {"command": command},
+                              "connection", str(exc))
+
         if classification != policy.READ:
             self._audit.record(session.id, tool, {"command": command}, "allowed")
         capped = output.cap(result.get("output", ""), self._max_bytes)
@@ -110,6 +141,17 @@ class Tools:
         }
         return output.envelope(state=state, payload=payload, hints=[],
                                truncated=capped["truncated"])
+
+    def interrupt(self, session: str | None = None) -> dict:
+        """Cancel whatever the agent is doing. Works while its main thread is blocked."""
+        sess = self._session(session)
+        try:
+            result = sess.client.request("cancel", {}, timeout=self._timeout_grace + 2.0)
+        except (AgentError, OSError, TimeoutError) as exc:
+            return self._fail(sess, {}, "gef_interrupt", {}, "interrupt", str(exc))
+        return output.envelope(state={},
+                               payload={"cancelled": bool(result.get("cancelled"))},
+                               hints=[])
 
     # -- tools -------------------------------------------------------------
 
@@ -226,8 +268,10 @@ class Tools:
                                   "path", problem)
 
         params: dict[str, Any] = {"command": command}
-        if timeout:
-            params["timeout"] = timeout
+        effective = timeout
+        if effective is None and entry is not None:
+            effective = entry.preconditions.get("timeout")
+        params["timeout"] = float(effective if effective else self._default_timeout)
         return self._run(sess, state, "gef_run", command, params, classification)
 
     def gdb_run(self, command: str, allow_mutation: bool = False,
@@ -246,4 +290,6 @@ class Tools:
         except policy.PolicyError as exc:
             return self._deny(sess, state, "gdb_run", {"command": command},
                               exc.code, exc.message)
-        return self._run(sess, state, "gdb_run", command, {"command": command}, classification)
+        return self._run(sess, state, "gdb_run", command,
+                         {"command": command, "timeout": self._default_timeout},
+                         classification)

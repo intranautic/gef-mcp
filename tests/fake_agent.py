@@ -5,6 +5,7 @@ import os
 import socket
 import tempfile
 import threading
+import time
 
 from gef_mcp.protocol import (
     FrameReader,
@@ -28,7 +29,7 @@ class FakeAgent:
     """Answers the agent protocol from a scripted table."""
 
     def __init__(self, socket_path=None, token="tok", responses=None, push_events=(),
-                 entries=None, state=None):
+                 entries=None, state=None, hang_methods=()):
         if socket_path is None:
             socket_path = os.path.join(tempfile.mkdtemp(prefix="fake-agent-"), "agent.sock")
         self.path = socket_path
@@ -37,7 +38,10 @@ class FakeAgent:
         self.push_events = list(push_events)
         self.entries = list(entries) if entries is not None else []
         self.state = dict(state) if state is not None else dict(DEFAULT_RESPONSES["state"])
+        self.hang_methods = set(hang_methods)
         self.introspect_calls = 0
+        self.cancel_calls = 0
+        self.requests = []
         self._listener = None
         self._thread = None
         self._stop = threading.Event()
@@ -45,6 +49,9 @@ class FakeAgent:
     def _payload_for(self, method):
         if method in self.responses:
             return self.responses[method]
+        if method == "cancel":
+            self.cancel_calls += 1
+            return {"cancelled": True}
         if method == "introspect":
             self.introspect_calls += 1
             return {"entries": self.entries}
@@ -102,9 +109,14 @@ class FakeAgent:
                         return
                     if message.get("type") != "request":
                         continue
+                    method = message.get("method")
+                    self.requests.append((method, message.get("params") or {}))
+                    if method in self.hang_methods:
+                        # the main thread is stuck, but the socket keeps serving
+                        continue
                     for event in self.push_events:
                         conn.sendall(encode_frame(event_frame(event["kind"], event.get("data", {}))))
-                    payload = self._payload_for(message.get("method"))
+                    payload = self._payload_for(method)
                     request_id = str(message.get("id", ""))
                     if payload.get("error"):
                         err = payload["error"]

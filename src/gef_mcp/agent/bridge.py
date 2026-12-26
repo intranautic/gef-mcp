@@ -155,13 +155,13 @@ class Bridge:
             return
 
         guard = threading.Lock()
-        answered = {"done": False}
+        state = {"answered": False, "finished": False}
 
         def answer(frame: dict) -> None:
             with guard:
-                if answered["done"]:
+                if state["answered"]:
                     return
-                answered["done"] = True
+                state["answered"] = True
             self._send(conn, write_lock, frame)
 
         def on_main() -> None:
@@ -170,8 +170,13 @@ class Bridge:
                 frame = response_frame(request_id, result)
             except BridgeError as exc:
                 frame = error_frame(request_id, exc.code, exc.message, exc.detail)
-            except Exception as exc:  # a handler bug must not kill the bridge
+            except (Exception, KeyboardInterrupt) as exc:
+                # KeyboardInterrupt arrives from our own cancel signal; it must
+                # not escape into GDB's event loop.
                 frame = error_frame(request_id, "internal", f"{type(exc).__name__}: {exc}")
+            finally:
+                with guard:
+                    state["finished"] = True
             answer(frame)
 
         self._executor(on_main)
@@ -179,13 +184,16 @@ class Bridge:
         timeout = params.get("timeout")
         if timeout:
             def expire() -> None:
+                # Claim the answer atomically, so a command that already
+                # finished is never interrupted by a late timer.
                 with guard:
-                    if answered["done"]:
+                    if state["answered"] or state["finished"]:
                         return
+                    state["answered"] = True
                 if self._on_cancel is not None:
                     self._on_cancel()
-                answer(error_frame(request_id, "timeout",
-                                   f"command timed out after {timeout}s"))
+                self._send(conn, write_lock, error_frame(
+                    request_id, "timeout", f"command timed out after {timeout}s"))
 
             timer = threading.Timer(float(timeout), expire)
             timer.daemon = True

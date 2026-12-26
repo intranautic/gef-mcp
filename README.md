@@ -55,6 +55,21 @@ the call; process-control and host commands additionally need a session capabili
 granted out of band, which the model cannot raise. Output is capped and paginated, and
 every non-read call is written to an audit log.
 
+A session you attach to with `gef_session_attach` is **always read-only**, whatever the
+server was started with: the server's capabilities were granted for sessions it owns,
+and your live debugger has not consented to more.
+
+### Configuration
+
+| Variable | Meaning |
+|---|---|
+| `GEF_MCP_HOME` | Managed home (default `~/.local/share/gef-mcp`) |
+| `GEF_MCP_CAPABILITIES` | Comma-separated capabilities for owned sessions (default `read`) |
+| `GEF_MCP_ARTIFACTS` | Root that `fs-write` commands are confined to |
+
+A hung command is cancelled automatically at its timeout, and `gef_interrupt` cancels
+whatever the session is doing — including while GDB's main thread is blocked.
+
 ### Known limitation
 
 `ropper` cannot be built on Python 3.14 — its `setup.py` uses `ast.Str`, removed in

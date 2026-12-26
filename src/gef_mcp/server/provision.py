@@ -76,20 +76,30 @@ def _stderr(result: Any) -> str:
     return (getattr(result, "stderr", "") or "").strip()
 
 
-def _create_venv(venv: Path, python: Path, runner: Callable[..., Any]) -> str:
+def _create_venv(venv: Path, python: Path, runner: Callable[..., Any]) -> dict[str, str]:
     """Create the dependency venv GEF looks for next to gef.py.
 
-    A failure is not fatal: GEF degrades per command, and the catalog reports
-    which commands need which module.
+    Packages are installed one at a time: pip aborts the whole command when one
+    package fails to build, and losing capstone because ropper cannot build on
+    this Python would be a self-inflicted outage. A missing package is not
+    fatal — GEF degrades per command, and the catalog reports which commands
+    need which module.
     """
+    status = {dep: "missing" for dep in GEF_DEPS}
     try:
         result = _run(runner, [sys.executable, "-m", "venv", str(venv)])
         if not _ok(result):
-            return "partial"
-        result = _run(runner, [str(python), "-m", "pip", "install", "--quiet", *GEF_DEPS])
-        return "ok" if _ok(result) else "partial"
+            return status
     except Exception:
-        return "partial"
+        return status
+
+    for dep in GEF_DEPS:
+        try:
+            result = _run(runner, [str(python), "-m", "pip", "install", "--quiet", dep])
+            status[dep] = "ok" if _ok(result) else "missing"
+        except Exception:
+            status[dep] = "missing"
+    return status
 
 
 def ensure_instance(
@@ -130,7 +140,7 @@ def ensure_instance(
 
     existing = read_lock(root) or {}
     deps = existing.get("deps", "unknown")
-    if not python.exists():
+    if not python.exists() or not isinstance(deps, dict):
         deps = _create_venv(venv, python, runner)
 
     write_lock(root, {

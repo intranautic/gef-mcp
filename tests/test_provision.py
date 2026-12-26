@@ -1,6 +1,7 @@
 import os
 import stat
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -72,3 +73,30 @@ def test_stale_lockfile_is_reported_not_fatal(tmp_path):
         provision.ensure_instance(home, repo_url=str(make_source_repo(tmp_path)),
                                   runner=_no_venv_runner)
     assert "lock" in str(exc.value).lower()
+
+
+def test_dependency_install_is_per_package_and_recorded(tmp_path):
+    """One unbuildable package must not cost us the others."""
+    src = make_source_repo(tmp_path)
+    home = tmp_path / "home"
+
+    def runner(cmd, **kw):
+        if cmd[0] == "git":
+            return subprocess.run(cmd, **kw)
+        if cmd[:3] == [sys.executable, "-m", "venv"]:
+            venv = Path(cmd[-1])
+            (venv / "bin").mkdir(parents=True, exist_ok=True)
+            (venv / "bin" / "python").write_text("#!/bin/sh\n")
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+        if "pip" in cmd:
+            if "ropper" in cmd:
+                return subprocess.CompletedProcess(cmd, 1, "", "AttributeError: ast.Str")
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+        raise AssertionError(f"unexpected command: {cmd}")
+
+    provision.ensure_instance(home, repo_url=str(src), runner=runner)
+    deps = provision.read_lock(home)["deps"]
+    assert deps["capstone"] == "ok"
+    assert deps["unicorn"] == "ok"
+    assert deps["keystone-engine"] == "ok"
+    assert deps["ropper"] == "missing"

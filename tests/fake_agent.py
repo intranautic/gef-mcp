@@ -1,0 +1,108 @@
+"""A scriptable stand-in for the in-GDB agent, for client-side tests."""
+
+import os
+import socket
+import tempfile
+import threading
+
+from gef_mcp.protocol import (
+    FrameReader,
+    encode_frame,
+    error_frame,
+    event_frame,
+    hello_frame,
+    response_frame,
+)
+
+
+DEFAULT_RESPONSES = {
+    "state": {"gdb_version": "17.1", "mode": "userspace", "arch": "x86_64",
+              "running": True, "kernel": False},
+    "introspect": {"entries": []},
+    "ping": {"pong": True},
+}
+
+
+class FakeAgent:
+    """Answers the agent protocol from a scripted table."""
+
+    def __init__(self, socket_path=None, token="tok", responses=None, push_events=()):
+        if socket_path is None:
+            socket_path = os.path.join(tempfile.mkdtemp(prefix="fake-agent-"), "agent.sock")
+        self.path = socket_path
+        self.token = token
+        self.responses = responses or {}
+        self.push_events = list(push_events)
+        self._listener = None
+        self._thread = None
+        self._stop = threading.Event()
+
+    def _payload_for(self, method):
+        if method in self.responses:
+            return self.responses[method]
+        return DEFAULT_RESPONSES.get(method, {"ok": True, "output": "fake output"})
+
+    def start(self):
+        self._listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self._listener.bind(self.path)
+        self._listener.listen(4)
+        self._listener.settimeout(0.2)
+        self._thread = threading.Thread(target=self._serve, daemon=True)
+        self._thread.start()
+
+    def stop(self):
+        self._stop.set()
+        try:
+            self._listener.close()
+        except OSError:
+            pass
+        if self._thread is not None:
+            self._thread.join(timeout=2)
+
+    def _serve(self):
+        while not self._stop.is_set():
+            try:
+                conn, _ = self._listener.accept()
+            except socket.timeout:
+                continue
+            except OSError:
+                return
+            threading.Thread(target=self._handle, args=(conn,), daemon=True).start()
+
+    def _handle(self, conn):
+        reader = FrameReader()
+        authed = False
+        try:
+            while not self._stop.is_set():
+                data = conn.recv(65536)
+                if not data:
+                    return
+                for message in reader.feed(data):
+                    if not authed:
+                        if message.get("type") == "auth" and message.get("token") == self.token:
+                            authed = True
+                            conn.sendall(encode_frame(hello_frame({"gdb_version": "17.1"})))
+                            continue
+                        conn.sendall(encode_frame(error_frame(
+                            str(message.get("id", "")), "auth", "invalid token")))
+                        return
+                    if message.get("type") != "request":
+                        continue
+                    for event in self.push_events:
+                        conn.sendall(encode_frame(event_frame(event["kind"], event.get("data", {}))))
+                    payload = self._payload_for(message.get("method"))
+                    request_id = str(message.get("id", ""))
+                    if "error" in payload:
+                        err = payload["error"]
+                        conn.sendall(encode_frame(error_frame(
+                            request_id, err.get("code", "error"),
+                            err.get("message", ""), err.get("detail"))))
+                    else:
+                        conn.sendall(encode_frame(response_frame(request_id, payload)))
+        except (OSError, ValueError):
+            return
+        finally:
+            try:
+                conn.close()
+            except OSError:
+                pass

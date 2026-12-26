@@ -90,6 +90,7 @@ def serve(socket_path: str | None = None, token: str | None = None) -> tuple[str
         executor=_gdb.post_event,
         handler=_handler,
         on_cancel=lambda: os.kill(os.getpid(), signal.SIGINT),
+        hello=snapshot(_gdb, _gef),
     )
     bridge.start()
     print(f"gef-mcp bridge listening on {path}")

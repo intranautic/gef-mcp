@@ -73,11 +73,16 @@ def test_serve_answers_state_and_command_requests(tmp_path):
         s.sendall(encode_frame(request_frame("r2", "command", {"command": "show version"})))
         reader = FrameReader()
         frames = []
-        while len(frames) < 2:
-            frames += reader.feed(s.recv(1 << 20))
+        responses = []
+        while len(responses) < 2:
+            for frame in reader.feed(s.recv(1 << 20)):
+                frames.append(frame)
+                if frame.get("type") == "response":
+                    responses.append(frame)
         s.close()
-        assert frames[0]["result"]["gdb_version"]
-        assert frames[1]["ok"] is True and "GNU gdb" in frames[1]["result"]["output"]
+        assert frames[0]["type"] == "hello" and frames[0]["protocol"] == 1
+        assert responses[0]["result"]["gdb_version"]
+        assert responses[1]["ok"] is True and "GNU gdb" in responses[1]["result"]["output"]
     finally:
         proc.terminate()
         try:

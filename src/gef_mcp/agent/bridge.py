@@ -20,6 +20,7 @@ from gef_mcp.protocol import (
     FrameReader,
     encode_frame,
     error_frame,
+    hello_frame,
     response_frame,
 )
 
@@ -45,12 +46,14 @@ class Bridge:
         executor: Callable[[Callable[[], None]], None],
         handler: Callable[[str, dict], dict],
         on_cancel: Callable[[], None] | None = None,
+        hello: dict | None = None,
     ) -> None:
         self._path = socket_path
         self._token = token
         self._executor = executor
         self._handler = handler
         self._on_cancel = on_cancel
+        self._hello = hello
         self._listener: socket.socket | None = None
         self._threads: list[threading.Thread] = []
         self._stopped = threading.Event()
@@ -108,6 +111,11 @@ class Bridge:
                     if not authed:
                         if message.get("type") == "auth" and message.get("token") == self._token:
                             authed = True
+                            # The hello is a static snapshot taken on the main
+                            # thread before the bridge started: this thread must
+                            # never call GDB.
+                            if self._hello is not None:
+                                self._send(conn, write_lock, hello_frame(self._hello))
                             continue
                         self._send(conn, write_lock, error_frame(
                             str(message.get("id", "")), "auth", "invalid or missing token"))

@@ -45,6 +45,23 @@ def call(path, token, method, params, read_timeout=5.0):
     return frames[0]
 
 
+def test_hello_frame_is_sent_after_auth():
+    bridge, main, path = start_bridge(lambda m, p: {"ok": True},
+                                      hello={"gdb_version": "17.1"})
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    s.settimeout(5)
+    s.connect(path)
+    s.sendall(encode_frame(auth_frame("secret")))
+    reader = FrameReader()
+    frames = []
+    while not frames:
+        frames = reader.feed(s.recv(65536))
+    s.close()
+    bridge.stop()
+    assert frames[0] == {"type": "hello", "protocol": 1,
+                         "agent": {"gdb_version": "17.1"}}
+
+
 def test_request_is_handled_on_the_main_thread():
     seen = {}
 

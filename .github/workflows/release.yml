@@ -4,7 +4,7 @@ name: Release
 # needed, but PyPI must know about this repo first. One-time setup on pypi.org
 # (Manage > Publishing > add a "pending publisher"):
 #   owner: intranautic, repository: gef-mcp, workflow: release.yml,
-#   environment: pypi
+#   environment: (leave blank)
 # Until that exists, the publish job fails at the OIDC exchange - builds and
 # metadata checks still run and upload-artifact still captures the dists.
 
@@ -48,7 +48,6 @@ jobs:
   publish:
     needs: build
     runs-on: ubuntu-latest
-    environment: pypi
     permissions:
       # Trusted Publishing: exchange the job's OIDC token with PyPI.
       id-token: write

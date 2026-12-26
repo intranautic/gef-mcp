@@ -69,3 +69,42 @@ def test_entry_survives_command_without_parser_or_decorators():
 def test_timeout_decorator_is_decoded():
     pre = decode_preconditions([("Decorator.timeout", (5.0,))])
     assert pre["timeout"] == 5.0
+
+
+def test_malformed_decorator_does_not_break_the_whole_catalog():
+    """One broken command must not cost us the other 506."""
+
+    class BadCommand:
+        _cmdline_ = "bad"
+        __doc__ = "Bad command."
+
+        def do_invoke(self, args):
+            pass
+
+        do_invoke.gef_decorators = [("Decorator.timeout", ("not-a-number",))]
+
+    class GoodCommand:
+        _cmdline_ = "good"
+        __doc__ = "Good command."
+
+    entries = build_catalog({"bad": BadCommand(), "good": GoodCommand()})
+    assert [entry["name"] for entry in entries] == ["bad", "good"]
+    assert entries[0]["preconditions"]["timeout"] is None
+    assert entries[0]["introspect_error"]
+    assert "introspect_error" not in entries[1]
+
+
+def test_catalog_version_is_stable_and_order_independent():
+    from gef_mcp.agent.introspect import catalog_version
+
+    class A:
+        _cmdline_ = "alpha"
+
+    class B:
+        _cmdline_ = "beta"
+
+    first = catalog_version({"alpha": A(), "beta": B()})
+    second = catalog_version({"beta": B(), "alpha": A()})
+    assert first == second
+    assert first["count"] == 2
+    assert first["digest"] != catalog_version({"alpha": A()})["digest"]

@@ -21,11 +21,8 @@ if _here and _here not in sys.path:
 
 from gef_mcp.agent import loader
 
-try:
-    import gef as _gef_module
-except Exception:  # GEF is not loaded in this GDB; the agent still works
-    _gef_module = None
-
 import gdb as _gdb_module
 
-loader.register(_gdb_module, _gef_module)
+# GEF is resolved by the loader: it may be an imported module or, when a human
+# loaded it with `source gef.py`, the __main__ namespace.
+loader.register(_gdb_module)

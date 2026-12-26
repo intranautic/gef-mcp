@@ -12,6 +12,7 @@ from typing import Any
 
 from gef_mcp.server import output, policy
 from gef_mcp.server.catalog import Catalog, CatalogEntry
+from gef_mcp.server.client import AgentError
 from gef_mcp.server.sessions import Session, SessionManager
 
 _SEVERITY = {
@@ -62,11 +63,28 @@ class Tools:
         return session.client.request("state")
 
     def _catalog(self, session: Session) -> Catalog:
-        entries = session.client.request("introspect").get("entries") or []
+        """Re-introspect only when the agent reports a different registry."""
+        version = session.client.request("catalog_version") or {}
+        digest = version.get("digest")
         cached = self._catalogs.get(session.id)
-        if cached is None or cached[0] != len(entries):
-            self._catalogs[session.id] = (len(entries), Catalog.from_entries(entries))
-        return self._catalogs[session.id][1]
+        if cached is not None and digest is not None and cached[0] == digest:
+            return cached[1]
+
+        entries = session.client.request("introspect").get("entries") or []
+        catalog = Catalog.from_entries(entries)
+        self._catalogs[session.id] = (digest, catalog)
+        return catalog
+
+    def _catalog_or_error(self, session: Session, state: dict):
+        """Return ``(catalog, None)`` or ``(None, error_envelope)``."""
+        try:
+            return self._catalog(session), None
+        except AgentError as exc:
+            return None, output.envelope(
+                state=state,
+                payload={"error": {"code": exc.code, "message": exc.message}},
+                hints=[],
+            )
 
     def _deny(self, session: Session, state: dict, tool: str, arguments: dict,
               code: str, message: str) -> dict:
@@ -132,14 +150,20 @@ class Tools:
     def search_commands(self, query: str, limit: int = 10, session: str | None = None) -> dict:
         sess = self._session(session)
         state = self._state(sess)
-        results = self._catalog(sess).search(query, state=state, limit=limit)
+        catalog, error = self._catalog_or_error(sess, state)
+        if error is not None:
+            return error
+        results = catalog.search(query, state=state, limit=limit)
         payload = {"query": query, "results": [asdict(entry) for entry in results]}
         return output.envelope(state=state, payload=payload, hints=[])
 
     def command_detail(self, name: str, session: str | None = None) -> dict:
         sess = self._session(session)
         state = self._state(sess)
-        entry = self._catalog(sess).get(name)
+        catalog, error = self._catalog_or_error(sess, state)
+        if error is not None:
+            return error
+        entry = catalog.get(name)
         if entry is None:
             return output.envelope(
                 state=state,
@@ -171,7 +195,9 @@ class Tools:
                 timeout: float | None = None, session: str | None = None) -> dict:
         sess = self._session(session)
         state = self._state(sess)
-        catalog = self._catalog(sess)
+        catalog, error = self._catalog_or_error(sess, state)
+        if error is not None:
+            return error
 
         entry = _resolve_entry(catalog, command)
         verb_class = policy.classify_gdb_command(command)

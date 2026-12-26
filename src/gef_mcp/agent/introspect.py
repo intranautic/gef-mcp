@@ -8,6 +8,7 @@ different revision of the fork than the one we were written against.
 from __future__ import annotations
 
 import argparse
+import hashlib
 from typing import Any, Iterable, Mapping
 
 EMPTY_SCHEMA: dict = {"type": "object", "properties": {}}
@@ -125,14 +126,16 @@ def _decorators_of(obj: Any) -> Iterable[Any]:
 
 
 def build_catalog(commands: Mapping[str, Any]) -> list[dict]:
-    """Build one catalog entry per live command object."""
+    """Build one catalog entry per live command object.
+
+    A command we cannot read yields safe defaults plus an ``introspect_error``
+    note, so one malformed decorator never costs us the whole catalog.
+    """
     entries: list[dict] = []
     for key, obj in commands.items():
         doc = getattr(obj, "__doc__", "") or ""
         summary = next((line.strip() for line in doc.splitlines() if line.strip()), "")
-        parser = getattr(obj, "parser", None)
-        schema = parser_to_schema(parser) if parser is not None else dict(EMPTY_SCHEMA)
-        entries.append({
+        entry = {
             "name": getattr(obj, "_cmdline_", None) or key,
             "aliases": list(getattr(obj, "_aliases_", None) or []),
             "category": getattr(obj, "_category_", "") or "",
@@ -141,7 +144,23 @@ def build_catalog(commands: Mapping[str, Any]) -> list[dict]:
             "example": getattr(obj, "_example_", "") or "",
             "note": getattr(obj, "_note_", "") or "",
             "syntax": getattr(obj, "_syntax_", "") or "",
-            "schema": schema,
-            "preconditions": decode_preconditions(_decorators_of(obj)),
-        })
+            "schema": dict(EMPTY_SCHEMA),
+            "preconditions": _empty_preconditions(),
+        }
+        try:
+            parser = getattr(obj, "parser", None)
+            if parser is not None:
+                entry["schema"] = parser_to_schema(parser)
+            entry["preconditions"] = decode_preconditions(_decorators_of(obj))
+        except Exception as exc:
+            entry["introspect_error"] = f"{type(exc).__name__}: {exc}"
+        entries.append(entry)
     return entries
+
+
+def catalog_version(commands: Mapping[str, Any] | None) -> dict:
+    """Cheap change detector: the server re-introspects only when this moves."""
+    names = sorted(str(getattr(obj, "_cmdline_", None) or key)
+                   for key, obj in (commands or {}).items())
+    digest = hashlib.sha256("\n".join(names).encode("utf-8")).hexdigest()
+    return {"count": len(names), "digest": digest}

@@ -109,6 +109,25 @@ def test_session_attach_list_and_close():
         agent.stop()
 
 
+def test_catalog_is_not_refetched_while_the_version_is_unchanged():
+    from gef_mcp.server.sessions import SessionManager
+    from tests.fake_agent import FakeAgent
+
+    agent = FakeAgent(entries=ENTRIES, state={"gdb_version": "17.1", "mode": "userspace",
+                                              "arch": "x86_64", "running": True, "kernel": False})
+    agent.start()
+    mgr = SessionManager(agent_path=None)
+    mgr.attach_remote(agent.path, agent.token)
+    tools = Tools(mgr)
+    try:
+        tools.search_commands("heap")
+        tools.search_commands("heap")
+        tools.command_detail("heap chunks")
+        assert agent.introspect_calls == 1
+    finally:
+        agent.stop()
+
+
 def test_build_server_registers_the_tools():
     import asyncio
 

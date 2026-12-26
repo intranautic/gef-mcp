@@ -1,5 +1,6 @@
 """A scriptable stand-in for the in-GDB agent, for client-side tests."""
 
+import hashlib
 import os
 import socket
 import tempfile
@@ -36,6 +37,7 @@ class FakeAgent:
         self.push_events = list(push_events)
         self.entries = list(entries) if entries is not None else []
         self.state = dict(state) if state is not None else dict(DEFAULT_RESPONSES["state"])
+        self.introspect_calls = 0
         self._listener = None
         self._thread = None
         self._stop = threading.Event()
@@ -44,7 +46,12 @@ class FakeAgent:
         if method in self.responses:
             return self.responses[method]
         if method == "introspect":
+            self.introspect_calls += 1
             return {"entries": self.entries}
+        if method == "catalog_version":
+            names = sorted(str(entry.get("name", "")) for entry in self.entries)
+            digest = hashlib.sha256("\n".join(names).encode("utf-8")).hexdigest()
+            return {"count": len(names), "digest": digest}
         if method == "state":
             return self.state
         return DEFAULT_RESPONSES.get(method, {"ok": True, "output": "fake output"})

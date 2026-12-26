@@ -1,0 +1,189 @@
+"""Provision and pin a private GEF instance for owned sessions.
+
+Standard library only. Nothing here reads or writes the user's GEF
+configuration: the clone, the dependency venv, the settings file and the temp
+directory all live under the managed home.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import platform
+import subprocess
+import sys
+import time
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Callable
+
+MANAGED_HOME_ENV = "GEF_MCP_HOME"
+DEFAULT_REPO_URL = "https://github.com/bata24/gef"
+GEF_DEPS = ("capstone", "unicorn", "keystone-engine", "ropper")
+
+
+class ProvisionError(Exception):
+    """Provisioning could not produce a usable instance."""
+
+
+def default_home() -> Path:
+    env = os.environ.get(MANAGED_HOME_ENV)
+    if env:
+        return Path(env)
+    xdg = os.environ.get("XDG_DATA_HOME") or str(Path.home() / ".local" / "share")
+    return Path(xdg) / "gef-mcp"
+
+
+@dataclass(frozen=True)
+class GefInstance:
+    root: Path
+    repo: Path
+    commit: str
+    venv: Path
+    python: Path
+    gef_path: Path
+
+
+def lock_path(home: Path) -> Path:
+    return Path(home) / "gef.lock"
+
+
+def read_lock(home: Path) -> dict | None:
+    path = lock_path(home)
+    if not path.exists():
+        return None
+    try:
+        return json.loads(path.read_text())
+    except (OSError, ValueError):
+        return None
+
+
+def write_lock(home: Path, data: dict) -> None:
+    home = Path(home)
+    home.mkdir(parents=True, exist_ok=True)
+    lock_path(home).write_text(json.dumps(data, indent=2, sort_keys=True))
+
+
+def _run(runner: Callable[..., Any], cmd: list[str]) -> Any:
+    return runner(cmd, capture_output=True, text=True)
+
+
+def _ok(result: Any) -> bool:
+    return getattr(result, "returncode", 1) == 0
+
+
+def _stderr(result: Any) -> str:
+    return (getattr(result, "stderr", "") or "").strip()
+
+
+def _create_venv(venv: Path, python: Path, runner: Callable[..., Any]) -> str:
+    """Create the dependency venv GEF looks for next to gef.py.
+
+    A failure is not fatal: GEF degrades per command, and the catalog reports
+    which commands need which module.
+    """
+    try:
+        result = _run(runner, [sys.executable, "-m", "venv", str(venv)])
+        if not _ok(result):
+            return "partial"
+        result = _run(runner, [str(python), "-m", "pip", "install", "--quiet", *GEF_DEPS])
+        return "ok" if _ok(result) else "partial"
+    except Exception:
+        return "partial"
+
+
+def ensure_instance(
+    home: Path | None = None,
+    *,
+    repo_url: str = DEFAULT_REPO_URL,
+    ref: str | None = None,
+    runner: Callable[..., Any] = subprocess.run,
+) -> GefInstance:
+    """Clone or verify the pinned GEF instance; idempotent."""
+    root = Path(home) if home is not None else default_home()
+    repo = root / "gef"
+    venv = repo / "venv-gef"
+    python = venv / "bin" / "python"
+
+    for name in ("init", "rc", "tmp"):
+        (root / name).mkdir(parents=True, exist_ok=True)
+
+    if not (repo / ".git").exists():
+        if read_lock(root) is not None:
+            raise ProvisionError(
+                f"lock file {lock_path(root)} exists but {repo} is not a git checkout; "
+                "remove the lock or restore the checkout"
+            )
+        result = _run(runner, ["git", "clone", "--quiet", repo_url, str(repo)])
+        if not _ok(result):
+            raise ProvisionError(f"git clone failed: {_stderr(result)}")
+
+    if ref:
+        result = _run(runner, ["git", "-C", str(repo), "checkout", "--quiet", ref])
+        if not _ok(result):
+            raise ProvisionError(f"git checkout {ref} failed: {_stderr(result)}")
+
+    result = _run(runner, ["git", "-C", str(repo), "rev-parse", "HEAD"])
+    if not _ok(result):
+        raise ProvisionError("could not resolve the pinned commit")
+    commit = (getattr(result, "stdout", "") or "").strip()
+
+    existing = read_lock(root) or {}
+    deps = existing.get("deps", "unknown")
+    if not python.exists():
+        deps = _create_venv(venv, python, runner)
+
+    write_lock(root, {
+        "repo_url": repo_url,
+        "commit": commit,
+        "fetched_at": time.time(),
+        "python": platform.python_version(),
+        "deps": deps,
+    })
+
+    return GefInstance(
+        root=root,
+        repo=repo,
+        commit=commit,
+        venv=venv,
+        python=python,
+        gef_path=repo / "gef.py",
+    )
+
+
+def session_env(instance: GefInstance, session_id: str) -> dict[str, str]:
+    """Environment for one owned session: its own settings file and temp dir."""
+    rc = instance.root / "rc" / f"{session_id}.gef.rc"
+    rc.parent.mkdir(parents=True, exist_ok=True)
+    if not rc.exists():
+        rc.write_text("")
+
+    tmp = instance.root / "tmp" / session_id
+    tmp.mkdir(parents=True, exist_ok=True)
+    os.chmod(tmp, 0o700)
+
+    return {"GEF_RC": str(rc), "TMPDIR": str(tmp), "NO_COLOR": "1"}
+
+
+def write_session_init(instance: GefInstance, session_id: str, agent_path: Path) -> Path:
+    """Write the GDB init file for one owned session and return its path."""
+    init_dir = instance.root / "init"
+    init_dir.mkdir(parents=True, exist_ok=True)
+    path = init_dir / f"{session_id}.gdb"
+    agent_path = Path(agent_path)
+
+    lines = [
+        f"# managed GEF instance: {instance.gef_path} (commit {instance.commit})",
+        "set pagination off",
+        "set confirm off",
+        f"python import sys; sys.path.insert(0, {str(instance.repo)!r})",
+        "python from gef import *",
+        "python Gef.main()",
+        f"python import sys; sys.path.insert(0, {str(agent_path.parent)!r})",
+        f"source {agent_path}",
+        "gef config context.enable False",
+        "gef config gef.disable_color True",
+        "gef config gef.always_no_pager True",
+    ]
+    path.write_text("\n".join(lines) + "\n")
+    return path

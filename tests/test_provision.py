@@ -1,0 +1,74 @@
+import os
+import stat
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from gef_mcp.server import provision
+
+
+def make_source_repo(tmp: Path) -> Path:
+    src = tmp / "src"
+    src.mkdir()
+    (src / "gef.py").write_text("# fake gef\n")
+    env = {**os.environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@e",
+           "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@e"}
+    subprocess.run(["git", "init", "-q", "-b", "main"], cwd=src, check=True, env=env)
+    subprocess.run(["git", "add", "."], cwd=src, check=True, env=env)
+    subprocess.run(["git", "commit", "-qm", "init"], cwd=src, check=True, env=env)
+    return src
+
+
+def _no_venv_runner(cmd, **kw):
+    """Skip venv creation: the fake repo has no dependencies."""
+    if cmd[:2] == ["git", "clone"] or cmd[0] == "git":
+        return subprocess.run(cmd, **kw)
+    raise AssertionError(f"unexpected command: {cmd}")
+
+
+def test_ensure_instance_clones_pins_and_is_idempotent(tmp_path):
+    src = make_source_repo(tmp_path)
+    home = tmp_path / "home"
+    first = provision.ensure_instance(home, repo_url=str(src), runner=_no_venv_runner)
+    assert (first.repo / "gef.py").exists()
+    assert provision.read_lock(home)["commit"] == first.commit
+    second = provision.ensure_instance(home, repo_url=str(src), runner=_no_venv_runner)
+    assert second.commit == first.commit and second.repo == first.repo
+
+
+def test_session_env_isolates_rc_and_tmp(tmp_path):
+    src = make_source_repo(tmp_path)
+    home = tmp_path / "home"
+    inst = provision.ensure_instance(home, repo_url=str(src), runner=_no_venv_runner)
+    env = provision.session_env(inst, "s1")
+    assert env["GEF_RC"] == str(home / "rc" / "s1.gef.rc")
+    assert env["TMPDIR"] == str(home / "tmp" / "s1")
+    assert env["NO_COLOR"] == "1"
+    assert (home / "rc" / "s1.gef.rc").exists()
+    assert stat.S_IMODE(os.stat(home / "tmp" / "s1").st_mode) == 0o700
+    assert str(Path.home() / ".gef.rc") not in env.values()
+
+
+def test_session_init_loads_managed_gef_and_agent(tmp_path):
+    src = make_source_repo(tmp_path)
+    home = tmp_path / "home"
+    inst = provision.ensure_instance(home, repo_url=str(src), runner=_no_venv_runner)
+    init = provision.write_session_init(inst, "s1", tmp_path / "agent.py")
+    text = init.read_text()
+    assert str(inst.gef_path) in text
+    assert "from gef import *" in text and "Gef.main()" in text
+    assert str(tmp_path / "agent.py") in text
+    assert "gef config context.enable False" in text
+    assert "gef config gef.disable_color True" in text
+    assert "gef config gef.always_no_pager True" in text
+
+
+def test_stale_lockfile_is_reported_not_fatal(tmp_path):
+    home = tmp_path / "home"
+    home.mkdir(parents=True)
+    provision.write_lock(home, {"commit": "deadbeef", "repo_url": "x"})
+    with pytest.raises(provision.ProvisionError) as exc:
+        provision.ensure_instance(home, repo_url=str(make_source_repo(tmp_path)),
+                                  runner=_no_venv_runner)
+    assert "lock" in str(exc.value).lower()

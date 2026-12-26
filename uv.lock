@@ -188,9 +188,7 @@ wheels = [
 name = "gef-mcp"
 version = "0.1.0"
 source = { editable = "." }
-
-[package.optional-dependencies]
-server = [
+dependencies = [
     { name = "mcp" },
 ]
 
@@ -201,8 +199,7 @@ dev = [
 ]
 
 [package.metadata]
-requires-dist = [{ name = "mcp", marker = "extra == 'server'", specifier = ">=1.2" }]
-provides-extras = ["server"]
+requires-dist = [{ name = "mcp", specifier = ">=1.2" }]
 
 [package.metadata.requires-dev]
 dev = [

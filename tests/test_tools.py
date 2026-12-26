@@ -193,6 +193,34 @@ def test_catalog_is_not_refetched_while_the_version_is_unchanged():
         agent.stop()
 
 
+def test_default_agent_path_prefers_the_repository_shim():
+    from gef_mcp.server.app import default_agent_path
+
+    path = default_agent_path()
+    assert path.name == "gef_mcp_agent.py"
+    assert path.exists()
+
+
+def test_default_agent_path_falls_back_to_the_installed_module(monkeypatch, tmp_path):
+    import importlib.util
+    import types
+
+    from gef_mcp.server import app
+
+    installed = tmp_path / "site-packages" / "gef_mcp_agent.py"
+    installed.parent.mkdir(parents=True)
+    installed.write_text("# shim\n")
+
+    monkeypatch.setattr(app, "_repo_agent_path", lambda: tmp_path / "missing.py")
+    monkeypatch.setattr(
+        importlib.util,
+        "find_spec",
+        lambda name: types.SimpleNamespace(origin=str(installed))
+        if name == "gef_mcp_agent" else None,
+    )
+    assert app.default_agent_path() == installed
+
+
 def test_build_server_registers_the_tools():
     import asyncio
 

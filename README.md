@@ -12,9 +12,13 @@ Requirements: Linux or WSL2, GDB built with Python 3.14, `uv`, and network acces
 first run.
 
 ```bash
-uv sync
+pip install .             # or: uv sync
 uv run pytest -q          # unit tests plus integration tests against a real GDB
 ```
+
+`pip install .` installs the `gef-mcp` server, the `mcp` SDK it needs, and the agent
+shim (`gef_mcp_agent.py`) as an importable module — so `gef_session_open` finds the
+agent whether you run from a checkout or from site-packages.
 
 The first owned session clones the fork into `${GEF_MCP_HOME}` (default
 `~/.local/share/gef-mcp`), pins the commit in `gef.lock`, and builds a dependency

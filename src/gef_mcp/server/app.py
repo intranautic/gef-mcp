@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import importlib.util
 import os
 from pathlib import Path
 
@@ -30,9 +31,20 @@ Rules:
 """
 
 
-def default_agent_path() -> Path:
-    """Path to the source-able agent shim that ships with this package."""
+def _repo_agent_path() -> Path:
+    """The shim in a source checkout; absent from an installed wheel."""
     return Path(__file__).resolve().parents[2] / "gef_mcp_agent.py"
+
+
+def default_agent_path() -> Path:
+    """Path to the source-able agent shim: repo layout first, installed module next."""
+    repo = _repo_agent_path()
+    if repo.exists():
+        return repo
+    spec = importlib.util.find_spec("gef_mcp_agent")
+    if spec is not None and spec.origin:
+        return Path(spec.origin)
+    return repo
 
 
 def capabilities_from_env() -> frozenset:

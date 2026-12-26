@@ -36,6 +36,14 @@ def test_gef_prefixed_commands_are_classified_conservatively():
     assert policy.classify_gdb_command("gef frobnicate") is None
 
 
+def test_breakpoint_and_session_state_verbs_are_read():
+    """Debugger session state is not mutation: breakpoints and frame selection are read."""
+    for command in ["break main", "tbreak *0x1000", "rbreak foo", "delete 1", "clear",
+                    "enable 1", "disable 1", "condition 1 x==1", "watch x",
+                    "frame 2", "up", "down", "thread 1"]:
+        assert policy.classify_gdb_command(command) == policy.READ, command
+
+
 def test_check_gates_by_capability_and_opt_in():
     policy.check(policy.READ, granted=frozenset({"read"}), allow_mutation=False)
     with pytest.raises(policy.PolicyError):

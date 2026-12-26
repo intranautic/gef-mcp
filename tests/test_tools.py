@@ -81,7 +81,29 @@ def test_oversized_output_is_capped_and_flagged():
     agent.stop()
 
 
-def test_build_server_registers_the_five_tools():
+def test_session_attach_list_and_close():
+    agent = FakeAgent(entries=ENTRIES,
+                      state={"gdb_version": "17.1", "mode": "userspace", "arch": "x86_64",
+                             "running": True, "kernel": False})
+    agent.start()
+    tools = Tools(SessionManager(agent_path=None))
+    try:
+        attached = tools.session_attach(agent.path, agent.token)
+        session_id = attached["data"]["session"]
+        assert attached["data"]["kind"] == "remote"
+        assert attached["session"]["gdb_version"] == "17.1"
+
+        listed = tools.session_list()
+        assert any(entry["id"] == session_id for entry in listed["data"]["sessions"])
+
+        closed = tools.session_close(session_id)
+        assert closed["data"]["closed"] == session_id
+        assert tools.session_list()["data"]["sessions"] == []
+    finally:
+        agent.stop()
+
+
+def test_build_server_registers_the_tools():
     import asyncio
 
     from gef_mcp.server.app import INSTRUCTIONS, build_server
@@ -91,7 +113,8 @@ def test_build_server_registers_the_five_tools():
         server = build_server(tools)
         names = {tool.name for tool in asyncio.run(server.list_tools())}
         assert names == {"gef_session_state", "gef_search_commands", "gef_command_detail",
-                         "gef_run", "gdb_run"}
+                         "gef_run", "gdb_run", "gef_session_open", "gef_session_attach",
+                         "gef_session_list", "gef_session_close"}
         assert "gef_search_commands" in INSTRUCTIONS
     finally:
         agent.stop()

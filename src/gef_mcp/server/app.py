@@ -10,6 +10,9 @@ from gef_mcp.server.tools.meta import Tools
 INSTRUCTIONS = """gef-mcp drives GDB through the bata24/gef extension.
 
 Tools:
+- gef_session_open: start an owned GDB session against the managed GEF instance.
+- gef_session_attach: attach to an agent a human started with mcp-serve.
+- gef_session_list / gef_session_close: see and close sessions.
 - gef_session_state: which session, target, mode and GEF you are talking to.
 - gef_search_commands: find the right GEF command for an intent; results are
   filtered to what can run in the session's current state.
@@ -40,6 +43,26 @@ def build_server(tools: Tools):
                  description="Session, target, mode and GEF details for a debugging session.")
     def gef_session_state(session: str | None = None) -> dict:
         return tools.session_state(session)
+
+    @server.tool(name="gef_session_open",
+                 description="Start an owned GDB session against the managed GEF instance.")
+    def gef_session_open(program: str | None = None, args: list[str] | None = None) -> dict:
+        return tools.session_open(program=program, args=args)
+
+    @server.tool(name="gef_session_attach",
+                 description="Attach to an agent a human started with mcp-serve.")
+    def gef_session_attach(socket_path: str, token: str) -> dict:
+        return tools.session_attach(socket_path, token)
+
+    @server.tool(name="gef_session_list",
+                 description="List open sessions and which one is current.")
+    def gef_session_list() -> dict:
+        return tools.session_list()
+
+    @server.tool(name="gef_session_close",
+                 description="Close a session; owned sessions terminate their GDB.")
+    def gef_session_close(session: str | None = None) -> dict:
+        return tools.session_close(session)
 
     @server.tool(name="gef_search_commands",
                  description="Search GEF commands by intent; filtered to what can run now.")

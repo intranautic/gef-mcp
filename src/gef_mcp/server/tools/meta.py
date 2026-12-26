@@ -64,6 +64,35 @@ class Tools:
 
     # -- tools -------------------------------------------------------------
 
+    def session_open(self, program: str | None = None, args: list[str] | None = None) -> dict:
+        """Start an owned session against the managed GEF instance."""
+        session = self._mgr.create_owned(program=program, args=args)
+        state = self._state(session)
+        return output.envelope(
+            state=state,
+            payload={"session": session.id, "kind": session.kind},
+            hints=[],
+        )
+
+    def session_attach(self, socket_path: str, token: str) -> dict:
+        """Attach to an agent a human started in their own GDB."""
+        session = self._mgr.attach_remote(socket_path, token)
+        state = self._state(session)
+        return output.envelope(
+            state=state,
+            payload={"session": session.id, "kind": session.kind},
+            hints=[],
+        )
+
+    def session_list(self) -> dict:
+        sessions = [{"id": s.id, "kind": s.kind} for s in self._mgr.sessions()]
+        return output.envelope(state={}, payload={"sessions": sessions}, hints=[])
+
+    def session_close(self, session: str | None = None) -> dict:
+        sess = self._session(session)
+        self._mgr.close(sess.id)
+        return output.envelope(state={}, payload={"closed": sess.id}, hints=[])
+
     def session_state(self, session: str | None = None) -> dict:
         sess = self._session(session)
         state = self._state(sess)

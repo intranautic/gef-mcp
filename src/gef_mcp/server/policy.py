@@ -97,6 +97,9 @@ _VERB = re.compile(r"^\s*([a-zA-Z][a-zA-Z-]*)")
 GDB_READ_VERBS = frozenset({
     "x", "print", "p", "info", "disassemble", "bt", "backtrace",
     "frame", "thread", "ptype", "list", "display", "whatis",
+    # debugger session state is not mutation: breakpoints and frame selection
+    "break", "tbreak", "rbreak", "delete", "clear", "enable", "disable",
+    "condition", "watch", "up", "down", "select-frame",
 })
 GDB_PROCESS_VERBS = frozenset({
     "until", "step", "stepi", "next", "nexti", "continue", "run",

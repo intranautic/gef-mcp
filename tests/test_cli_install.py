@@ -52,7 +52,7 @@ def test_install_opencode_shape(tmp_path):
   entry = data["mcp"]["servers"]["gef-mcp"]
   assert entry["type"] == "local"
   assert entry["command"] == ["/usr/bin/python3", "-m", "gef_mcp.server.app"]
-  assert entry["environment"] == {"GEF_MCP_CAPABILITIES": CAPS}
+  assert entry["environment"] == {"GEF_MCP_CAPABILITIES": CAPS, "GEF_MCP_AGENT": "opencode"}
   assert Path(str(config) + ".bak").exists()
 
 
@@ -71,7 +71,7 @@ def test_install_mcpservers_shape(agent, rel, tmp_path):
   entry = data["mcpServers"]["gef-mcp"]
   assert entry["command"] == "/usr/bin/python3"
   assert entry["args"] == ["-m", "gef_mcp.server.app"]
-  assert entry["env"] == {"GEF_MCP_CAPABILITIES": CAPS}
+  assert entry["env"] == {"GEF_MCP_CAPABILITIES": CAPS, "GEF_MCP_AGENT": agent}
   assert result["config"] == str(config)
 
 

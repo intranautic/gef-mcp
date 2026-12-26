@@ -1,0 +1,23 @@
+{
+  "mcpServers": {
+    "gef-mcp": {
+      "command": "uv",
+      "args": [
+        "run",
+        "--no-dev",
+        "--project",
+        "${PLUGIN_ROOT}",
+        "gef-mcp",
+        "serve",
+        "--agent=antigravity"
+      ],
+      "env": {
+        "GEF_MCP_CAPABILITIES": "${GEF_MCP_CAPABILITIES:-}",
+        "GEF_MCP_HOME": "${GEF_MCP_HOME:-}",
+        "GEF_MCP_ARTIFACTS": "${GEF_MCP_ARTIFACTS:-}",
+        "GEF_MCP_ID": "${GEF_MCP_ID:-}"
+      },
+      "timeoutSeconds": 600
+    }
+  }
+}

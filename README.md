@@ -35,6 +35,9 @@ gef-mcp doctor                       # PASS/WARN/FAIL diagnostics for the whole 
 gef-mcp install opencode             # register with OpenCode
 gef-mcp install claude-code codex    # ...or several clients at once
 gef-mcp install antigravity-cli cursor gemini-cli
+gef-mcp http                         # serve over Streamable HTTP (loopback + token)
+gef-mcp logs                         # export session traces to a support ZIP
+gef-mcp hook --agent claude --session-path T   # link an agent transcript for correlation
 ```
 
 Supported agents: `opencode`, `claude-code`, `codex`, `antigravity-cli` (alias
@@ -53,6 +56,25 @@ official `mcp` SDK, `gdb`, the agent shim, the managed GEF instance, the
 capability grant, a live MCP handshake over stdio (`--quick` skips it), and
 whether each supported agent is detected and already has `gef-mcp` registered.
 It exits non-zero only on a core FAIL.
+
+### Session traces and support archives
+
+Every tool call is appended to a JSONL trace under
+`${GEF_MCP_HOME}/sessions/<server-id>.jsonl` — `call_started`/`call_finished`
+paired by `call_id` with tool, truncated arguments, outcome
+(`ok`/`command-error`/`timeout`/`error`/`denied`) and duration; agent-session
+links recorded via `gef-mcp hook`. Raw output payloads and tokens are never
+written. `gef-mcp logs` bundles those traces plus doctor diagnostics into a
+schema-1 ZIP (`gef-mcp-logs.json` TOC with SHA-256 checksums). When an agent
+host launches the server itself, forward the environment explicitly — hosts
+do not pass your shell env through (the SDK's own stdio client strips it
+too): `GEF_MCP_CAPABILITIES`, `GEF_MCP_HOME`, `GEF_MCP_ARTIFACTS`,
+`GEF_MCP_ID`, `GEF_MCP_AGENT` (the shipped plugin manifests do this, and
+`gef-mcp install` embeds it in the config it writes).
+
+`gef-mcp http` serves the same tools over Streamable HTTP on loopback with
+bearer-token auth (a token is generated and printed when not supplied); it
+refuses non-loopback binds outright.
 
 ### Attaching to a GDB you already have open
 

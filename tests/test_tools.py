@@ -158,6 +158,20 @@ def test_remote_session_can_write_with_per_call_opt_in():
     agent.stop()
 
 
+def test_tools_without_session_return_teaching_error():
+  mgr = SessionManager(agent_path=None)
+  tools = Tools(mgr)
+  for call in (
+    lambda: tools.gdb_run("x/1i $pc"),
+    lambda: tools.gef_run("heap chunks"),
+    lambda: tools.session_state(),
+    lambda: tools.interrupt(),
+  ):
+    env = call()
+    assert env["data"]["error"]["code"] == "no-session"
+    assert "gef_session_open" in env["data"]["error"]["message"]
+
+
 def test_run_flags_gdb_error_text_even_when_agent_says_ok():
   # an older agent (or one that did not raise) must not produce ok:true for a
   # breakpoint that was never set

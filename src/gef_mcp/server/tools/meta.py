@@ -6,6 +6,8 @@ A denial is returned as data rather than raised, so the model can read why.
 
 from __future__ import annotations
 
+import time
+import uuid
 from dataclasses import asdict
 from pathlib import Path
 from typing import Any
@@ -15,6 +17,7 @@ from gef_mcp.server import output, policy
 from gef_mcp.server.catalog import Catalog, CatalogEntry
 from gef_mcp.server.client import AgentError
 from gef_mcp.server.sessions import Session, SessionManager
+from gef_mcp.server.trace import Trace
 
 _SEVERITY = {
   policy.READ: 0,
@@ -48,6 +51,10 @@ def _resolve_entry(catalog: Catalog, command: str) -> CatalogEntry | None:
 _FIELD_CAP = 2000
 
 
+def _elapsed_ms(started: float) -> int:
+  return int((time.monotonic() - started) * 1000)
+
+
 def _cap_entry_fields(payload: dict) -> bool:
   """Keep one entry's prose bounded; returns True if anything was clipped."""
   truncated = False
@@ -69,10 +76,12 @@ class Tools:
     artifacts_root: Path | None = None,
     default_timeout: float = 120.0,
     timeout_grace: float = 5.0,
+    trace: Trace | None = None,
   ) -> None:
     self._mgr = mgr
     self._max_bytes = max_bytes
     self._audit = audit if audit is not None else policy.AuditLog()
+    self._trace = trace
     self._artifacts_root = Path(artifacts_root) if artifacts_root is not None else None
     self._default_timeout = default_timeout
     self._timeout_grace = timeout_grace
@@ -82,6 +91,36 @@ class Tools:
 
   def _session(self, session_id: str | None) -> Session:
     return self._mgr.get(session_id)
+
+  def _need_session(
+    self, tool: str, arguments: dict, session_id: str | None
+  ) -> tuple[Session | None, dict | None]:
+    """Return ``(session, None)`` or ``(None, teaching_error_envelope)``.
+
+    A missing or unknown session is an answer, not a crash: the model gets
+    the state change that fixes it, and the call is traced as an error
+    instead of escaping as an MCP UnexpectedToolError.
+    """
+    try:
+      return self._session(session_id), None
+    except KeyError:
+      if self._trace is not None:
+        call_id = uuid.uuid4().hex
+        self._trace.call_started(call_id, tool, str(arguments))
+        self._trace.call_finished(call_id, "error", 0, "no current session")
+      return None, output.envelope(
+        state={},
+        payload={
+          "error": {
+            "code": "no-session",
+            "message": (
+              "no current session; call gef_session_open (owned session) "
+              "or gef_session_attach (a human's mcp-serve) first"
+            ),
+          }
+        },
+        hints=["open or attach a session, then retry"],
+      )
 
   def _state(self, session: Session) -> dict:
     return session.client.request("state")
@@ -119,7 +158,16 @@ class Tools:
     code: str,
     message: str,
     outcome: str = "error",
+    *,
+    trace: bool = True,
   ) -> dict:
+    if trace and self._trace is not None:
+      # Failures outside _run's lifecycle (denials, session errors) record
+      # their own started/finished pair; _run passes trace=False because it
+      # traces the whole call itself.
+      cid = uuid.uuid4().hex
+      self._trace.call_started(cid, tool, arguments)
+      self._trace.call_finished(cid, outcome, 0, message)
     self._audit.record(session.id, tool, arguments, outcome)
     return output.envelope(
       state=state,
@@ -153,32 +201,60 @@ class Tools:
     params: dict,
     classification: str,
   ) -> dict:
+    call_id = uuid.uuid4().hex
+    started = time.monotonic()
+    if self._trace is not None:
+      self._trace.call_started(call_id, tool, params.get("command", ""))
     effective = float(params.get("timeout", self._default_timeout))
     try:
       result = session.client.request(
         "command", params, timeout=effective + self._timeout_grace
       )
     except TimeoutError:
+      message = f"command did not return within {effective:.0f}s and was cancelled"
+      if self._trace is not None:
+        self._trace.call_finished(call_id, "timeout", _elapsed_ms(started), message)
       self._cancel(session)
+      return self._fail(
+        session, state, tool, {"command": command}, "timeout", message, trace=False
+      )
+    except AgentError as exc:
+      if exc.code == "timeout":
+        if self._trace is not None:
+          self._trace.call_finished(
+            call_id, "timeout", _elapsed_ms(started), exc.message
+          )
+        return self._fail(
+          session,
+          state,
+          tool,
+          {"command": command},
+          "timeout",
+          exc.message,
+          trace=False,
+        )
+      if self._trace is not None:
+        self._trace.call_finished(call_id, "error", _elapsed_ms(started), exc.message)
       return self._fail(
         session,
         state,
         tool,
         {"command": command},
-        "timeout",
-        f"command did not return within {effective:.0f}s and was cancelled",
-      )
-    except AgentError as exc:
-      if exc.code == "timeout":
-        return self._fail(
-          session, state, tool, {"command": command}, "timeout", exc.message
-        )
-      return self._fail(
-        session, state, tool, {"command": command}, exc.code, exc.message
+        exc.code,
+        exc.message,
+        trace=False,
       )
     except OSError as exc:
+      if self._trace is not None:
+        self._trace.call_finished(call_id, "error", _elapsed_ms(started), str(exc))
       return self._fail(
-        session, state, tool, {"command": command}, "connection", str(exc)
+        session,
+        state,
+        tool,
+        {"command": command},
+        "connection",
+        str(exc),
+        trace=False,
       )
 
     if classification != policy.READ:
@@ -216,13 +292,19 @@ class Tools:
         "relocated address after starti, then retry - a stale breakpoint "
         "aborts later resume commands"
       )
+    if self._trace is not None:
+      self._trace.call_finished(
+        call_id, "ok" if ok else "command-error", _elapsed_ms(started), error
+      )
     return output.envelope(
       state=state, payload=payload, hints=hints, truncated=capped["truncated"]
     )
 
   def interrupt(self, session: str | None = None) -> dict:
     """Cancel whatever the agent is doing. Works while its main thread is blocked."""
-    sess = self._session(session)
+    sess, err = self._need_session("gef_interrupt", {}, session)
+    if err is not None:
+      return err
     try:
       result = sess.client.request("cancel", {}, timeout=self._timeout_grace + 2.0)
     except (AgentError, OSError, TimeoutError) as exc:
@@ -260,19 +342,25 @@ class Tools:
     return output.envelope(state={}, payload={"sessions": sessions}, hints=[])
 
   def session_close(self, session: str | None = None) -> dict:
-    sess = self._session(session)
+    sess, err = self._need_session("gef_session_close", {}, session)
+    if err is not None:
+      return err
     self._mgr.close(sess.id)
     return output.envelope(state={}, payload={"closed": sess.id}, hints=[])
 
   def session_state(self, session: str | None = None) -> dict:
-    sess = self._session(session)
+    sess, err = self._need_session("gef_session_state", {}, session)
+    if err is not None:
+      return err
     state = self._state(sess)
     return output.envelope(state=state, payload=state, hints=[])
 
   def search_commands(
     self, query: str, limit: int = 10, offset: int = 0, session: str | None = None
   ) -> dict:
-    sess = self._session(session)
+    sess, err = self._need_session("gef_search_commands", {"query": query}, session)
+    if err is not None:
+      return err
     state = self._state(sess)
     catalog, error = self._catalog_or_error(sess, state)
     if error is not None:
@@ -319,7 +407,9 @@ class Tools:
     )
 
   def command_detail(self, name: str, session: str | None = None) -> dict:
-    sess = self._session(session)
+    sess, err = self._need_session("gef_command_detail", {"name": name}, session)
+    if err is not None:
+      return err
     state = self._state(sess)
     catalog, error = self._catalog_or_error(sess, state)
     if error is not None:
@@ -361,7 +451,9 @@ class Tools:
     timeout: float | None = None,
     session: str | None = None,
   ) -> dict:
-    sess = self._session(session)
+    sess, err = self._need_session("gef_run", {"command": command}, session)
+    if err is not None:
+      return err
     state = self._state(sess)
     catalog, error = self._catalog_or_error(sess, state)
     if error is not None:
@@ -408,7 +500,9 @@ class Tools:
   def gdb_run(
     self, command: str, allow_mutation: bool = False, session: str | None = None
   ) -> dict:
-    sess = self._session(session)
+    sess, err = self._need_session("gdb_run", {"command": command}, session)
+    if err is not None:
+      return err
     state = self._state(sess)
     classification = policy.classify_gdb_command(command)
     if classification is None:

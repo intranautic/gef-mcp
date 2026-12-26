@@ -8,6 +8,7 @@ from pathlib import Path
 
 from gef_mcp.server.sessions import SessionManager
 from gef_mcp.server.tools.meta import Tools
+from gef_mcp.server.trace import Trace, consume_hook_links
 
 INSTRUCTIONS = """gef-mcp drives GDB through the bata24/gef extension for vulnerability
 research and exploit development. The human drives you through this client;
@@ -168,11 +169,15 @@ def build_server(tools: Tools):
   return server
 
 
+def default_home() -> Path:
+  """The gef-mcp data home: traces, provisioned GEF, artifacts, hook links."""
+  env = os.environ.get("GEF_MCP_HOME")
+  return Path(env) if env else Path.home() / ".local" / "share" / "gef-mcp"
+
+
 def default_artifacts_root() -> Path:
   """Where fs-write output lands when GEF_MCP_ARTIFACTS is not set."""
-  home = os.environ.get("GEF_MCP_HOME")
-  base = Path(home) if home else Path.home() / ".local" / "share" / "gef-mcp"
-  return base / "artifacts"
+  return default_home() / "artifacts"
 
 
 def serve_stdio() -> None:
@@ -185,7 +190,15 @@ def serve_stdio() -> None:
   manager = SessionManager(
     agent_path=default_agent_path(), capabilities=capabilities_from_env()
   )
-  tools = Tools(manager, artifacts_root=Path(artifacts) if artifacts else None)
+  home = default_home()
+  trace = Trace(home=home, agent=os.environ.get("GEF_MCP_AGENT"))
+  try:
+    consume_hook_links(trace, home)
+  except Exception:
+    pass  # startup tracing must never take the server down
+  tools = Tools(
+    manager, artifacts_root=Path(artifacts) if artifacts else None, trace=trace
+  )
   server = build_server(tools)
   try:
     server.run("stdio")

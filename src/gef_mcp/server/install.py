@@ -136,19 +136,24 @@ def build_launch(
   windows: bool,
   wsl: str = "wsl.exe",
   capabilities: str | None = None,
+  agent: str | None = None,
 ) -> list[str]:
   """The command tokens an agent config should run for this server.
 
   On Windows the server lives in WSL, so the client launches it through
-  ``wsl.exe`` and the capabilities env var is inlined in the bash command
-  (WSL does not reliably propagate it from the Windows process environment).
-  Inside WSL the interpreter runs directly and each config carries the grant
-  in its own env block. ``capabilities=None`` means DEFAULT_CAPABILITIES;
-  "" means no grant beyond the server's own defaults.
+  ``wsl.exe`` and the env vars are inlined in the bash command (WSL does not
+  reliably propagate them from the Windows process environment). Inside WSL
+  the interpreter runs directly and each config carries them in its own env
+  block. ``capabilities=None`` means DEFAULT_CAPABILITIES; "" means no grant
+  beyond the server's own defaults. ``agent`` (the resolved spec name) adds
+  ``GEF_MCP_AGENT=<agent>`` so the server can tag its session traces; None
+  leaves the command untagged.
   """
   if capabilities is None:
     capabilities = DEFAULT_CAPABILITIES
   env_prefix = f"GEF_MCP_CAPABILITIES={capabilities} " if capabilities else ""
+  if agent:
+    env_prefix += f"GEF_MCP_AGENT={agent} "
   if windows:
     return [
       wsl,
@@ -168,11 +173,16 @@ def _is_windows_path(path: str | Path) -> bool:
   return str(path).startswith("/mnt/")
 
 
-def _env_dict(capabilities: str | None, *, windows: bool) -> dict:
+def _env_dict(
+  capabilities: str | None, *, windows: bool, agent: str | None = None
+) -> dict:
   if windows:
     return {}  # the grant is inlined in the wsl.exe bash command
   caps = DEFAULT_CAPABILITIES if capabilities is None else capabilities
-  return {"GEF_MCP_CAPABILITIES": caps} if caps else {}
+  env = {"GEF_MCP_CAPABILITIES": caps} if caps else {}
+  if agent:
+    env["GEF_MCP_AGENT"] = agent
+  return env
 
 
 # -- config discovery ---------------------------------------------------------
@@ -348,11 +358,18 @@ def _run_native(argv: list[str]) -> None:
 
 
 def _native_argv(
-  spec: AgentSpec, binary: str, name: str, launch: list[str], caps: str
+  spec: AgentSpec,
+  binary: str,
+  name: str,
+  launch: list[str],
+  caps: str,
+  agent: str | None = None,
 ) -> list[str]:
   env_args: list[str] = []
   if caps:
-    env_args = ["--env", f"GEF_MCP_CAPABILITIES={caps}"]
+    env_args.extend(["--env", f"GEF_MCP_CAPABILITIES={caps}"])
+  if agent:
+    env_args.extend(["--env", f"GEF_MCP_AGENT={agent}"])
   if spec.kind == "claude":
     # --env must not be immediately followed by the server name (Claude
     # would read the name as another KEY=value pair)
@@ -421,8 +438,10 @@ def install_agent(
   if binary is not None:
     if windows is None:
       windows = _is_windows_path(binary)
-    launch = build_launch(interpreter, windows=windows, wsl=wsl, capabilities=caps)
-    _run_native(_native_argv(spec, binary, name, launch, caps))
+    launch = build_launch(
+      interpreter, windows=windows, wsl=wsl, capabilities=caps, agent=spec.name
+    )
+    _run_native(_native_argv(spec, binary, name, launch, caps, agent=spec.name))
     return {
       "agent": spec.name,
       "name": name,
@@ -435,8 +454,10 @@ def install_agent(
   path = find_agent_config(spec, config_path)
   if windows is None:
     windows = _is_windows_path(path)
-  launch = build_launch(interpreter, windows=windows, wsl=wsl, capabilities=caps)
-  env = _env_dict(caps, windows=windows)
+  launch = build_launch(
+    interpreter, windows=windows, wsl=wsl, capabilities=caps, agent=spec.name
+  )
+  env = _env_dict(caps, windows=windows, agent=spec.name)
 
   if spec.kind == "codex":
     upsert_toml_server(path, name, launch, env)

@@ -1,0 +1,19 @@
+{
+  "gef-mcp": {
+    "command": "uv",
+    "args": [
+      "run",
+      "--no-dev",
+      "gef-mcp",
+      "serve",
+      "--agent=codex"
+    ],
+    "cwd": ".",
+    "env_vars": [
+      "GEF_MCP_CAPABILITIES",
+      "GEF_MCP_HOME",
+      "GEF_MCP_ARTIFACTS",
+      "GEF_MCP_ID"
+    ]
+  }
+}

@@ -19,9 +19,9 @@ except NameError:  # sourced through exec(open(...).read()), where __file__ is a
 if _here and _here not in sys.path:
   sys.path.insert(0, _here)
 
-from gef_mcp.agent import loader
-
 import gdb as _gdb_module
+
+from gef_mcp.agent import loader
 
 # GEF is resolved by the loader: it may be an imported module or, when a human
 # loaded it with `source gef.py`, the __main__ namespace.

@@ -7,7 +7,6 @@ dump megabytes of coloured text into a model's context.
 from __future__ import annotations
 
 import re
-from typing import Any
 
 DEFAULT_MAX_BYTES = 200_000
 

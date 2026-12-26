@@ -5,7 +5,6 @@ import os
 import socket
 import tempfile
 import threading
-import time
 
 from gef_mcp.protocol import (
   FrameReader,
@@ -15,7 +14,6 @@ from gef_mcp.protocol import (
   hello_frame,
   response_frame,
 )
-
 
 DEFAULT_RESPONSES = {
   "state": {
@@ -97,7 +95,7 @@ class FakeAgent:
     while not self._stop.is_set():
       try:
         conn, _ = self._listener.accept()
-      except socket.timeout:
+      except TimeoutError:
         continue
       except OSError:
         return

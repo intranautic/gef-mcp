@@ -116,6 +116,27 @@ select = [
     "YTT101", "YTT102", "YTT103", "YTT201", "YTT202", "YTT203", "YTT204", "YTT301", "YTT302", "YTT303",
 ]
 
+[tool.ruff.lint.per-file-ignores]
+# Accepted per-file debt (measured 2026-12-26 after the safe auto-fixes):
+# new files and untouched rules get full checking; shrink these entries as
+# each file is touched instead of growing them.
+  "src/gef_mcp/agent/bridge.py" = ["BLE001"]
+  "src/gef_mcp/agent/events.py" = ["BLE001", "S110", "S112"]
+  "src/gef_mcp/agent/introspect.py" = ["BLE001"]
+  "src/gef_mcp/agent/loader.py" = ["BLE001"]
+  "src/gef_mcp/agent/runner.py" = ["BLE001"]
+  "src/gef_mcp/agent/state.py" = ["BLE001", "F841", "S110", "S112"]
+  "src/gef_mcp/server/doctor.py" = ["BLE001"]
+  "src/gef_mcp/server/install.py" = ["BLE001", "PLW1510", "S110", "SIM117"]
+  "src/gef_mcp/server/provision.py" = ["BLE001"]
+  "src/gef_mcp/server/sessions.py" = ["BLE001", "S110", "SIM115"]
+  "src/gef_mcp/server/tools/meta.py" = ["BLE001", "ISC004", "S110"]
+  "tests/test_agent_in_gdb.py" = ["PLW1510", "UP031"]
+  "tests/test_bridge.py" = ["RUF059"]
+  "tests/test_introspect.py" = ["RUF012"]
+  "tests/test_provision.py" = ["PLW1510"]
+  "tests/test_tools.py" = ["RUF059"]
+
 [tool.ruff.format]
 quote-style = "double"
 indent-style = "space"

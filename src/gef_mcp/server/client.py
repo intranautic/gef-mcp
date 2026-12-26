@@ -8,7 +8,7 @@ from __future__ import annotations
 import socket
 import threading
 from collections import deque
-from typing import Any, Callable
+from collections.abc import Callable
 
 from gef_mcp.protocol import FrameReader, auth_frame, encode_frame, request_frame
 

@@ -51,7 +51,7 @@ class CatalogEntry:
   policy_class: str
 
   @classmethod
-  def from_dict(cls, data: dict) -> "CatalogEntry":
+  def from_dict(cls, data: dict) -> CatalogEntry:
     name = data.get("name", "") or ""
     syntax = data.get("syntax", "") or ""
     doc = data.get("doc", "") or ""
@@ -200,7 +200,7 @@ class Catalog:
         self._by_name.setdefault(alias, entry)
 
   @classmethod
-  def from_entries(cls, entries: list) -> "Catalog":
+  def from_entries(cls, entries: list) -> Catalog:
     return cls([CatalogEntry.from_dict(entry) for entry in entries])
 
   def get(self, name: str) -> CatalogEntry | None:

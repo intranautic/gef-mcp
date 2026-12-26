@@ -105,9 +105,9 @@ def test_default_capabilities_cover_owned_target_control():
   assert install_opencode.DEFAULT_CAPABILITIES == (
     "read,process-control,mutate-target,fs-write"
   )
-  from gef_mcp.server.app import capabilities_from_env
-
   import os
+
+  from gef_mcp.server.app import capabilities_from_env
 
   saved = os.environ.pop("GEF_MCP_CAPABILITIES", None)
   try:

@@ -2,8 +2,8 @@ import argparse
 
 from gef_mcp.agent.introspect import (
   build_catalog,
-  parser_to_schema,
   decode_preconditions,
+  parser_to_schema,
 )
 
 

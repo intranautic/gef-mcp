@@ -15,7 +15,7 @@ import logging
 import os
 import socket
 import threading
-from typing import Any, Callable
+from collections.abc import Callable
 
 from gef_mcp.protocol import (
   FrameReader,

@@ -184,7 +184,7 @@ class Tools:
     if self._server_version is None:
       try:
         self._server_version = importlib.metadata.version("gef-mcp")
-      except Exception:  # noqa: BLE001 - any metadata failure means "unknown"
+      except Exception:
         self._server_version = "unknown"
     return self._server_version
 
@@ -213,7 +213,7 @@ class Tools:
     """
     try:
       return getattr(self, name)(*args, **kwargs)
-    except Exception as exc:  # noqa: BLE001 - an unexpected bug is still answered
+    except Exception as exc:
       return self._internal_error(name, exc)
 
   def _internal_error(self, tool: str, exc: BaseException) -> dict:

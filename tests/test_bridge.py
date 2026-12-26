@@ -3,10 +3,8 @@ import socket
 import threading
 import time
 
-import pytest
-
 from gef_mcp.agent.bridge import Bridge, BridgeError
-from gef_mcp.protocol import FrameReader, encode_frame, auth_frame, request_frame
+from gef_mcp.protocol import FrameReader, auth_frame, encode_frame, request_frame
 
 
 class MainThread:

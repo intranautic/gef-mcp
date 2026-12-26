@@ -13,9 +13,10 @@ import platform
 import subprocess
 import sys
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any
 
 MANAGED_HOME_ENV = "GEF_MCP_HOME"
 DEFAULT_REPO_URL = "https://github.com/bata24/gef"

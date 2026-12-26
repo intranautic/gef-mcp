@@ -14,7 +14,8 @@ import tempfile
 from typing import Any
 
 from gef_mcp.agent.bridge import Bridge, BridgeError
-from gef_mcp.agent.events import EventQueue, install as install_events
+from gef_mcp.agent.events import EventQueue
+from gef_mcp.agent.events import install as install_events
 from gef_mcp.agent.introspect import build_catalog, catalog_version
 from gef_mcp.agent.runner import CommandRunner
 from gef_mcp.agent.state import snapshot
@@ -41,7 +42,7 @@ def _find_gef_module() -> Any:
   module = sys.modules.get("gef")
   if module is None:
     try:
-      import gef as module  # noqa: PLC0415
+      import gef as module
     except Exception:
       module = None
   if module is not None and getattr(module, "GEF_COMMAND_INSTANCES", None):
@@ -71,7 +72,7 @@ def register(gdb_mod: Any, gef_mod: Any | None = None) -> None:
 
     def invoke(self, arg: str, from_tty: bool) -> None:
       path, token = serve()
-      gdb_mod.write("socket: {:s}\ntoken: {:s}\n".format(path, token))
+      gdb_mod.write(f"socket: {path:s}\ntoken: {token:s}\n")
 
   McpServe()
   _registered = True

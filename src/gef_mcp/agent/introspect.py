@@ -9,7 +9,8 @@ from __future__ import annotations
 
 import argparse
 import hashlib
-from typing import Any, Iterable, Mapping
+from collections.abc import Iterable, Mapping
+from typing import Any
 
 EMPTY_SCHEMA: dict = {"type": "object", "properties": {}}
 
@@ -121,7 +122,7 @@ def _decorators_of(obj: Any) -> Iterable[Any]:
   for holder in ("do_invoke", "invoke"):
     fn = getattr(obj, holder, None)
     if fn is not None and hasattr(fn, "gef_decorators"):
-      return getattr(fn, "gef_decorators") or ()
+      return fn.gef_decorators or ()
   return ()
 
 

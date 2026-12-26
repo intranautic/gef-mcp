@@ -11,9 +11,10 @@ import os
 import subprocess
 import time
 import uuid
+from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Iterable
+from typing import Any
 
 from gef_mcp.server import provision
 from gef_mcp.server.client import AgentClient

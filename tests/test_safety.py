@@ -1,4 +1,3 @@
-import pytest
 
 from gef_mcp.server import policy
 from gef_mcp.server.catalog import Catalog

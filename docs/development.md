@@ -49,7 +49,8 @@ One-time Trusted Publisher registration is documented in
 ## Agent host integrations
 
 When an agent host launches the server itself, explicitly forward the
-environment variables it needs. Hosts do not automatically pass through your
-shell environment. The shipped plugin manifests forward the supported
-variables, and `gef-mcp install` embeds the agent label in generated
-configuration.
+environment variables it needs: `GEF_MCP_CAPABILITIES`, `GEF_MCP_HOME`,
+`GEF_MCP_ARTIFACTS`, and `GEF_MCP_AGENT`. Hosts do not automatically pass
+through your shell environment, and the MCP SDK's own stdio client strips it
+too. The shipped plugin manifests forward these variables, and `gef-mcp
+install` embeds the agent label in generated configuration.

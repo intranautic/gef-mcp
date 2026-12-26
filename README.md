@@ -16,16 +16,24 @@ pip install gef-mcp
 gef-mcp install opencode
 ```
 
-Supported clients: OpenCode, Claude Code, Codex, Antigravity CLI, Cursor, and
-Gemini CLI. You can register more than one at a time:
+Supported install identifiers: `opencode`, `claude-code`, `codex`,
+`antigravity-cli` (also `antigravity` or `agy`), `cursor`, and `gemini-cli`
+(also `gemini`). You can register more than one at a time:
 
 ```bash
 gef-mcp install claude-code codex
 ```
 
+When available, Claude Code and Codex are configured through their native MCP
+management commands. Other clients use a config merge that preserves existing
+settings and saves the previous file as `.bak`; registration is verified before
+the command finishes. When run from WSL against a Windows-side config or
+client, the command uses `wsl.exe` as needed.
+
 The first owned GDB session downloads the pinned GEF fork and prepares its
-managed environment under `~/.local/share/gef-mcp`. It does not read or modify
-your own `~/.gdbinit`, `~/.gef.rc`, `~/.gef/`, or `/tmp/gef`.
+managed environment under `~/.local/share/gef-mcp`; the pinned commit is
+recorded in `gef.lock`. It does not read or modify your own `~/.gdbinit`,
+`~/.gef.rc`, `~/.gef/`, or `/tmp/gef`.
 
 ## Check your setup
 
@@ -37,7 +45,13 @@ gef-mcp doctor
 
 It checks the Python and GDB prerequisites, the managed GEF installation, MCP
 communication, and supported client registrations. For machine-readable output,
-use `gef-mcp doctor --json`.
+use `gef-mcp doctor --json` (schema version 1; configuration contents are not
+printed). Use `gef-mcp doctor --quick` to skip the live MCP handshake.
+
+`PASS` means verified, `WARN` is nonblocking, `FAIL` is a failed required
+check, `SKIP` is deliberately omitted, and `UNKNOWN` means the check could not
+be verified. Unverified required checks make `doctor` exit nonzero; optional
+client-configuration issues do not block unrelated checks.
 
 ## Use
 
@@ -57,9 +71,9 @@ Useful commands:
 | `gef-mcp logs --include-traces` | Include sanitized, recognized trace summaries in an archive |
 | `gef-mcp http --agent opencode` | Serve the same tools over authenticated, loopback-only HTTP |
 
-The HTTP server generates a token if you do not provide one. Clients send it as
-`Authorization: Bearer <token>`; clients that cannot set that header can use
-`X-gefmcp-token`.
+The HTTP server prints a generated token if you do not provide one. Clients send
+it as `Authorization: Bearer <token>`; clients that cannot set that header can
+use `X-gefmcp-token`.
 
 To let an agent use a GDB session you already have open, source the shipped
 agent shim from that GDB and start the MCP bridge:
@@ -70,7 +84,9 @@ agent shim from that GDB and start the MCP bridge:
 ```
 
 Give the printed socket path and one-time token to the agent, which can then
-attach with `gef_session_attach`.
+attach with `gef_session_attach`. To locate the installed shim, run
+`python -c "import gef_mcp_agent; print(gef_mcp_agent.__file__)"` in the same
+Python environment as GDB.
 
 ## Session history and support
 
@@ -79,10 +95,22 @@ Persistent session history is disabled by default. To enable it, set
 agent labels, outcomes, durations, and coarse error categories—not command
 arguments, output, raw errors, transcript paths, or tokens.
 
-Support archives are sanitized and exclude raw debugger logs and arbitrary
-files. Use `gef-mcp logs --preview` to inspect what would be included before
-writing an archive. The `gef-mcp hook` command requires history to be enabled
-with `GEF_MCP_TRACE=1` or `--enable-history`.
+Recognized closed history is retained for up to seven days and 50 MiB. Legacy
+history files are never removed automatically.
+
+Support archives exclude raw debugger logs and arbitrary files. Use
+`gef-mcp logs --preview` to inspect included members and exclusions before
+writing. Archives are limited to 10 MiB by default; `--max-bytes` changes the
+limit. The archive is verified before it replaces a destination, so a failed
+export leaves an existing file untouched. Use `--include-traces` to include
+sanitized summaries of recognized current-format trace records.
+
+The `hook` command needs persistent history enabled with `GEF_MCP_TRACE=1` or
+`--enable-history`:
+
+```bash
+gef-mcp hook --agent claude --session-path /path/to/session
+```
 
 ## Safety and permissions
 
@@ -99,6 +127,9 @@ and token is the consent point. Persistent session history is off by default.
 Non-read operations are audited, and output is capped and paginated.
 Hung commands are cancelled at their timeout; `gef_interrupt` cancels an active
 operation.
+GEF itself is not modified: the agent registers plain GDB commands and reads
+GEF through its public objects. If GDB or GEF reports an error, the tool result
+is `ok: false` with `status: "command-error"`.
 
 ## Configuration
 
@@ -107,7 +138,7 @@ operation.
 | `GEF_MCP_HOME` | Managed GEF files and session data | `~/.local/share/gef-mcp` |
 | `GEF_MCP_CAPABILITIES` | Capabilities granted to sessions | `read,process-control,mutate-target,fs-write` |
 | `GEF_MCP_ARTIFACTS` | Where `fs-write` commands may write | `${GEF_MCP_HOME}/artifacts` |
-| `GEF_MCP_AGENT` | Agent label recorded with session traces | unset |
+| `GEF_MCP_AGENT` | Agent label recorded with session traces; set with `--agent` on `stdio` or `http`; unknown labels are dropped | unset |
 | `GEF_MCP_TRACE` | Enable persistent session history when set to `1` | disabled |
 
 Use `--config PATH`, `--name`, `--interpreter`, `--capabilities CSV`, and
@@ -118,7 +149,9 @@ with `gef-mcp doctor` to change its live MCP handshake timeout.
 
 - GEF's `ropper` and `rp` commands are unavailable in the managed environment:
   the current `ropper` release uses Python APIs removed before Python 3.14.
-  Per-package installation status is recorded in `gef.lock`.
+  `capstone`, `unicorn`, and `keystone-engine` install normally. Per-package
+  status is recorded in `gef.lock`, and command details identify required
+  modules.
 - GEF's `angr` command is listed but cannot run in the managed environment
   because `angr` does not publish Python 3.14 wheels. Command details identify
   this missing dependency.

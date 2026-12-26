@@ -194,7 +194,7 @@ def default_artifacts_root() -> Path:
 
 
 def serve_stdio() -> None:
-  """Run the MCP server over stdio (the default `gef-mcp` behaviour)."""
+  """Run the MCP server over stdio (`gef-mcp stdio`)."""
   artifacts = os.environ.get("GEF_MCP_ARTIFACTS") or str(default_artifacts_root())
   try:
     Path(artifacts).mkdir(parents=True, exist_ok=True)

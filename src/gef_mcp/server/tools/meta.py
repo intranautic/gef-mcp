@@ -36,6 +36,12 @@ _SEVERITY = {
   policy.HOST: 4,
 }
 
+# An explicit timeout is clamped into this ceiling: anything above it would
+# schedule the cancellation timer days after the call.
+_TIMEOUT_MAX = 3600.0
+# How much of an unknown (unvalidated) session id is echoed back in errors.
+_SESSION_ID_ECHO_LIMIT = 40
+
 
 def _most_severe(*classes: str | None) -> str:
   best = policy.READ
@@ -252,18 +258,28 @@ class Tools:
         call_id = uuid.uuid4().hex
         self._trace.call_started(call_id, tool, str(arguments))
         self._trace.call_finished(call_id, "error", 0, "no current session")
+      if session_id is not None:
+        # the id is unvalidated input; cap the echo so a hostile 5000-char
+        # id cannot bloat every tool's error message
+        shown = session_id[:_SESSION_ID_ECHO_LIMIT]
+        if len(session_id) > _SESSION_ID_ECHO_LIMIT:
+          shown += "...[truncated]"
+        message = (
+          f"session {shown!r} is unknown or not running; call "
+          "gef_session_list to see the open sessions, then pass a listed id "
+          "or drop the session argument to use the current one"
+        )
+        hint = "check gef_session_list for the open session ids"
+      else:
+        message = (
+          "no current session; call gef_session_open (owned session) "
+          "or gef_session_attach (a human's mcp-serve) first"
+        )
+        hint = "open or attach a session, then retry"
       return None, output.envelope(
         state={},
-        payload={
-          "error": {
-            "code": "no-session",
-            "message": (
-              "no current session; call gef_session_open (owned session) "
-              "or gef_session_attach (a human's mcp-serve) first"
-            ),
-          }
-        },
-        hints=["open or attach a session, then retry"],
+        payload={"error": {"code": "no-session", "message": message}},
+        hints=[hint],
       )
 
   def _state(self, session: Session) -> dict:
@@ -357,6 +373,35 @@ class Tools:
   ) -> dict:
     return self._fail(session, state, tool, arguments, code, message, outcome="denied")
 
+  def _checked_timeout(
+    self, session: Session, state: dict, tool: str, command: str, timeout: Any
+  ) -> tuple[float | None, dict | None]:
+    """Return ``(timeout, None)`` or ``(None, denial_envelope)``.
+
+    A non-positive timeout would be dispatched as a zero-length (or negative)
+    client timeout: the socket gives up instantly and the model sees a
+    misleading 'connection' error instead of the real problem, so such values
+    are denied with the valid range. An over-large timeout would schedule the
+    cancellation timer days out, so it is clamped to _TIMEOUT_MAX.
+    """
+    if timeout is None:
+      return None, None
+    numeric = (
+      isinstance(timeout, (int, float)) and not isinstance(timeout, bool)
+    )
+    if not numeric or not float(timeout) > 0:
+      return None, self._deny(
+        session,
+        state,
+        tool,
+        {"command": command, "timeout": timeout},
+        "invalid-argument",
+        f"timeout must be a number of seconds in (0, {int(_TIMEOUT_MAX)}] "
+        f"(got {timeout!r}); omit the timeout to use the per-command default",
+      )
+    value = min(float(timeout), _TIMEOUT_MAX)
+    return value, None
+
   def _cancel(self, session: Session) -> None:
     try:
       session.client.request("cancel", {}, timeout=self._timeout_grace + 2.0)
@@ -410,9 +455,11 @@ class Tools:
       if self._trace is not None:
         self._trace.call_finished(call_id, "timeout", _elapsed_ms(started), message)
       self._cancel(session)
-      return self._fail(
+      envelope = self._fail(
         session, state, tool, {"command": command}, "timeout", message, trace=False
       )
+      envelope["data"]["cancelled"] = True
+      return envelope
     except AgentError as exc:
       if exc.code == "timeout":
         if self._trace is not None:
@@ -464,7 +511,12 @@ class Tools:
       if line is not None:
         ok, error = False, line
     payload = {"ok": ok, "output": capped["text"], "bytes": capped["bytes"]}
-    if not ok:
+    if result.get("cancelled"):
+      # interrupted (agent cancel / SIGINT): never indistinguishable from
+      # a successful or merely failed command
+      payload["status"] = "cancelled"
+      payload["cancelled"] = True
+    elif not ok:
       # failures keep the outcome class and the error; successes carry none
       # of that redundancy (ok already says it, error would be null)
       payload["status"] = "command-error"
@@ -504,8 +556,28 @@ class Tools:
       result = sess.client.request("cancel", {}, timeout=self._timeout_grace + 2.0)
     except (AgentError, OSError, TimeoutError) as exc:
       return self._fail(sess, {}, "gef_interrupt", {}, "interrupt", str(exc))
+    # A free-running inferior keeps executing after the agent command is
+    # cancelled; try to stop it too. Best effort: an agent with no target
+    # (or an interrupted one that answers nothing) just yields ok:false.
+    halt_requested = False
+    try:
+      halt = sess.client.request(
+        "command",
+        {"command": "interrupt", "timeout": self._timeout_grace},
+        timeout=self._timeout_grace + 2.0,
+      )
+      halt_requested = True
+      halted = bool(halt.get("ok"))
+    except (AgentError, OSError, TimeoutError):
+      halted = False
     return output.envelope(
-      state={}, payload={"cancelled": bool(result.get("cancelled"))}, hints=[]
+      state={},
+      payload={
+        "cancelled": bool(result.get("cancelled")),
+        "halt_requested": halt_requested,
+        "halted": halted,
+      },
+      hints=[],
     )
 
   # -- tools -------------------------------------------------------------
@@ -518,6 +590,18 @@ class Tools:
     try:
       session = self._mgr.create_owned(program=program, args=args)
     except SessionError as exc:
+      hints = [
+        (
+          "run gef-mcp doctor to verify the managed GEF installation, fix "
+          "the cause, then retry gef_session_open"
+        )
+      ]
+      scrubbed = _safe_reason(exc)
+      if "exited with code" in scrubbed:
+        hints.append(
+          "the program may not be executable or its interpreter is missing - "
+          "check the executable bit (chmod +x) and the shebang line, then retry"
+        )
       return self._start_failure(
         "gef_session_open",
         "session-start-failed",
@@ -525,12 +609,7 @@ class Tools:
         f"the owned gdb session{target} could not be started; check that gdb "
         "is installed and on PATH, that the program path exists, and that no "
         "stale session lock is held, then retry",
-        hints=[
-          (
-            "run gef-mcp doctor to verify the managed GEF installation, fix "
-            "the cause, then retry gef_session_open"
-          )
-        ],
+        hints=hints,
       )
     except ProvisionError as exc:
       return self._start_failure(
@@ -597,7 +676,9 @@ class Tools:
 
   def session_list(self) -> dict:
     sessions = [{"id": s.id, "kind": s.kind} for s in self._mgr.sessions()]
-    return output.envelope(state={}, payload={"sessions": sessions}, hints=[])
+    return output.envelope(
+      state={}, payload={"sessions": sessions, "current": self._mgr.current}, hints=[]
+    )
 
   def session_close(self, session: str | None = None) -> dict:
     sess, err = self._need_session("gef_session_close", {}, session)
@@ -692,24 +773,43 @@ class Tools:
     envelope = output.envelope(state=state, payload=payload, hints=[], truncated=truncated)
     return self._finalize_state_echo(sess, envelope)
 
-  def _confine(self, command: str) -> str | None:
-    """Keep fs-write arguments inside the declared artifacts root."""
+  def _confine(self, command: str) -> tuple[str | None, str]:
+    """Keep fs-write arguments inside the declared artifacts root.
+
+    Returns ``(problem, command)``: a non-empty ``problem`` denies the call,
+    otherwise ``command`` is what to dispatch. Every non-flag token is
+    quote-stripped and resolved; a relative name is joined onto the root and
+    rewritten to that absolute path, because GEF would otherwise resolve it
+    against the gdb process CWD - outside the root. Quoted shapes
+    ('"/abs/x"', '"~/x"', '"../../x"') are stripped before the check so the
+    quotes cannot launder an absolute path past confinement.
+    """
     root = self._artifacts_root
     if root is None:
-      return "fs-write needs an artifacts root; set GEF_MCP_ARTIFACTS"
+      return "fs-write needs an artifacts root; set GEF_MCP_ARTIFACTS", command
     root = root.resolve()
-    for token in command.split():
-      if token.startswith("-"):
-        continue
-      if "/" not in token and not token.startswith("~"):
-        continue
-      candidate = Path(token).expanduser()
-      if not candidate.is_absolute():
-        candidate = root / candidate
-      resolved = candidate.resolve()
-      if resolved != root and root not in resolved.parents:
-        return f"path {token} is outside the artifacts root {root}"
-    return None
+    lines = []
+    for line in command.splitlines():
+      rebuilt = []
+      for token in line.split():
+        if token.startswith("-"):
+          rebuilt.append(token)
+          continue
+        bare = token.strip("\"'")
+        if not bare:
+          rebuilt.append(token)
+          continue
+        candidate = Path(bare).expanduser()
+        rewritten = False
+        if not candidate.is_absolute():
+          candidate = root / candidate
+          rewritten = True
+        resolved = candidate.resolve()
+        if resolved != root and root not in resolved.parents:
+          return f"path {token} is outside the artifacts root {root}", command
+        rebuilt.append(str(resolved) if rewritten else token)
+      lines.append(" ".join(rebuilt))
+    return None, "\n".join(lines)
 
   def gef_run(
     self,
@@ -718,18 +818,32 @@ class Tools:
     timeout: float | None = None,
     session: str | None = None,
   ) -> dict:
+    """Run one GEF command in the session.
+
+    timeout: seconds before the call is cancelled; 0 < timeout <= 3600.
+    Larger values are clamped to 3600 and non-positive values are denied
+    with an invalid-argument error; omit it to use the command's default.
+    """
     sess, err = self._need_session("gef_run", {"command": command}, session)
     if err is not None:
       return err
     state = self._state(sess)
+    timeout, err = self._checked_timeout(sess, state, "gef_run", command, timeout)
+    if err is not None:
+      return err
     catalog, error = self._catalog_or_error(sess, state)
     if error is not None:
       return error
 
-    entry = _resolve_entry(catalog, command)
-    verb_class = policy.classify_gdb_command(command)
-    if entry is None:
-      if verb_class is None:
+    # Every newline-separated line runs through gdb.execute, so each line
+    # is classified separately and the whole call is gated on the worst
+    # line - a read-only first line never launders a smuggled second one.
+    lines = [line.strip() for line in command.splitlines() if line.strip()]
+    classification = policy.READ
+    for line in lines:
+      line_class = policy.classify_gdb_command(line)
+      entry = _resolve_entry(catalog, line)
+      if entry is None and line_class is None:
         return self._deny(
           sess,
           state,
@@ -737,11 +851,16 @@ class Tools:
           {"command": command},
           "denied",
           "not a known GEF command and not an allowlisted GDB verb; "
-          "use gef_search_commands to find the right command",
+          "use gef_search_commands to find the right command - send one "
+          "command per call, every line is policy-checked separately",
         )
-      classification = verb_class
-    else:
-      classification = _most_severe(entry.policy_class, verb_class)
+      if entry is not None:
+        line_class = (
+          entry.policy_class
+          if line_class is None
+          else _most_severe(entry.policy_class, line_class)
+        )
+      classification = _most_severe(classification, line_class)
 
     try:
       policy.check(
@@ -753,35 +872,58 @@ class Tools:
       )
 
     if classification == policy.FS_WRITE:
-      problem = self._confine(command)
+      problem, confined = self._confine(command)
       if problem is not None:
         return self._deny(sess, state, "gef_run", {"command": command}, "path", problem)
+      command = confined
 
     params: dict[str, Any] = {"command": command}
     effective = timeout
-    if effective is None and entry is not None:
-      effective = entry.preconditions.get("timeout")
-    params["timeout"] = float(effective if effective else self._default_timeout)
+    if effective is None and lines:
+      first_entry = _resolve_entry(catalog, lines[0])
+      if first_entry is not None:
+        effective = first_entry.preconditions.get("timeout")
+    params["timeout"] = min(
+      float(effective if effective else self._default_timeout), _TIMEOUT_MAX
+    )
     envelope = self._run(sess, state, "gef_run", command, params, classification)
     return self._finalize_state_echo(sess, envelope)
 
   def gdb_run(
-    self, command: str, allow_mutation: bool = False, session: str | None = None
+    self,
+    command: str,
+    allow_mutation: bool = False,
+    timeout: float | None = None,
+    session: str | None = None,
   ) -> dict:
+    """Run one GDB verb in the session.
+
+    timeout: seconds before the call is cancelled; 0 < timeout <= 3600.
+    Larger values are clamped to 3600 and non-positive values are denied
+    with an invalid-argument error; omit it to use the server default.
+    """
     sess, err = self._need_session("gdb_run", {"command": command}, session)
     if err is not None:
       return err
     state = self._state(sess)
-    classification = policy.classify_gdb_command(command)
-    if classification is None:
+    timeout, err = self._checked_timeout(sess, state, "gdb_run", command, timeout)
+    if err is not None:
+      return err
+    # gdb.execute runs every newline-terminated line, so classify each line
+    # and gate on the worst one: a read-only first line must never launder
+    # a smuggled second line.
+    classified = policy.classify_gdb_command_lines(command)
+    if classified is None:
       return self._deny(
         sess,
         state,
         "gdb_run",
         {"command": command},
         "denied",
-        "unrecognised GDB command; search the GEF catalog instead",
+        "unrecognised GDB command; search the GEF catalog instead - send "
+        "one command per call, every line is policy-checked separately",
       )
+    classification, _line_classes = classified
     try:
       policy.check(
         classification, granted=sess.capabilities, allow_mutation=allow_mutation
@@ -795,7 +937,7 @@ class Tools:
       state,
       "gdb_run",
       command,
-      {"command": command, "timeout": self._default_timeout},
+      {"command": command, "timeout": float(timeout if timeout else self._default_timeout)},
       classification,
     )
     return self._finalize_state_echo(sess, envelope)

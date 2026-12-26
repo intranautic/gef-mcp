@@ -35,6 +35,22 @@ def test_plain_read_commands_stay_read():
     assert policy.classify_gef_command(name) == policy.READ, name
 
 
+def test_bare_dash_o_offset_flag_is_not_fs_write():
+  # GEF usage strings use -o for offsets too; only an output-ish metavar
+  # after the flag means a file is written.
+  assert policy.classify_gef_command("heap chunks", syntax="[-o PEEK_OFFSET]") == (
+    policy.READ
+  )
+  assert policy.classify_gef_command("dumpargs", syntax="[-c COUNT] [-o]") == (
+    policy.READ
+  )
+  # an output metavar or --output still means fs-write
+  assert policy.classify_gef_command("x", syntax="-o FILE") == policy.FS_WRITE
+  assert policy.classify_gef_command("x", syntax="-o PATH") == policy.FS_WRITE
+  assert policy.classify_gef_command("x", syntax="--output=FILE") == policy.FS_WRITE
+  assert policy.classify_gef_command("x", syntax="--output FILE") == policy.FS_WRITE
+
+
 def test_gdb_verbs_allowlist_and_denial():
   assert policy.classify_gdb_command("x/16i $pc") == policy.READ
   assert policy.classify_gdb_command("info registers") == policy.READ
@@ -42,6 +58,17 @@ def test_gdb_verbs_allowlist_and_denial():
   assert policy.classify_gdb_command("shell ls") == policy.HOST
   assert policy.classify_gdb_command("call foo()") == policy.MUTATE
   assert policy.classify_gdb_command("frobnicate") is None
+
+
+def test_interrupt_and_stop_are_process_control_verbs():
+  assert policy.classify_gdb_command("interrupt") == policy.PROCESS
+  assert policy.classify_gdb_command("stop") == policy.PROCESS
+  # consistent with run/continue: gated on allow_mutation and capability
+  with pytest.raises(policy.PolicyError):
+    policy.check(policy.PROCESS, granted=frozenset({"read"}), allow_mutation=False)
+  policy.check(
+    policy.PROCESS, granted=frozenset({"read", "process-control"}), allow_mutation=True
+  )
 
 
 def test_gef_prefixed_commands_are_classified_conservatively():
@@ -68,6 +95,35 @@ def test_breakpoint_and_session_state_verbs_are_read():
     "thread 1",
   ]:
     assert policy.classify_gdb_command(command) == policy.READ, command
+
+
+def test_dump_name_markers_match_the_name_not_the_prose():
+  # usage prose mentioning dump/save must not fs-write-classify a reader
+  assert policy.classify_gef_command("kcred", syntax="virtual address to dump") == (
+    policy.READ
+  )
+  # a dump/save in the command name itself still writes
+  assert policy.classify_gef_command("kdiff save") == policy.FS_WRITE
+
+
+def test_curated_read_overrides_for_print_only_dump_commands():
+  # verified against the managed GEF source: these print to output only
+  for name in ["newlib-heap-dump", "tcmalloc-heap-dump", "dtor-dump", "onegadget"]:
+    assert policy.classify_gef_command(name) == policy.READ, name
+  # genuinely file-writing commands stay fs-write
+  for name in [
+    "dump-image",
+    "heap dump-image",
+    "saveo",
+    "proc-dump",
+    "highmem-dump",
+    "vmlinux-to-elf-apply",
+    "heap tracer",
+    "smart-memory-dump",
+    "gef dump-commands",
+    "gef save",
+  ]:
+    assert policy.classify_gef_command(name) == policy.FS_WRITE, name
 
 
 def test_check_gates_by_capability_and_opt_in():

@@ -239,6 +239,8 @@ def _hook(args: argparse.Namespace) -> int:
 
 def main(argv: list[str] | None = None) -> int:
   parser = build_parser()
+  if argv is None:
+    argv = sys.argv[1:]
   if not argv:
     parser.print_help()
     return 0

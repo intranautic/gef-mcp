@@ -5,7 +5,7 @@
       "run",
       "--no-dev",
       "gef-mcp",
-      "serve",
+      "stdio",
       "--agent=codex"
     ],
     "cwd": ".",

@@ -55,12 +55,24 @@ _PROCESS_PATTERNS = [
   _word("detach"),
   _word("kill"),
   _word("start"),
+  _word("interrupt"),
+  _word("stop"),
 ]
 
-_FS_PATTERNS = [
+# FS word-markers are matched against the command NAME only: usage prose is
+# full of "dump"/"save" for printed output (`xxd`: "address to dump") and
+# that prose is what misclassified a fifth of the catalog as fs-write.
+_FS_NAME_PATTERNS = [
   _word("dump"),
   _word("save"),
-  re.compile(r"(?<![a-z0-9_-])-o(?![a-z0-9_-])"),
+]
+# Flag patterns are matched against the full text: an output flag only
+# means a file when an output-ish metavar follows (`heap chunks
+# [-o PEEK_OFFSET]` uses -o for an offset, `-o FILE` really writes).
+_FS_TEXT_PATTERNS = [
+  re.compile(
+    r"(?<![a-z0-9_-])-o[ =]+(file|filename|out|output|path|dir)\b", re.IGNORECASE
+  ),
   re.compile(r"--output"),
   re.compile(r"output-dir"),
 ]
@@ -83,10 +95,10 @@ _MUTATE_PATTERNS = [
 ]
 
 _ORDERED = (
-  (HOST, _HOST_PATTERNS),
-  (PROCESS, _PROCESS_PATTERNS),
-  (FS_WRITE, _FS_PATTERNS),
-  (MUTATE, _MUTATE_PATTERNS),
+  (HOST, _HOST_PATTERNS, _HOST_PATTERNS),
+  (PROCESS, _PROCESS_PATTERNS, _PROCESS_PATTERNS),
+  (FS_WRITE, _FS_NAME_PATTERNS, _FS_TEXT_PATTERNS),
+  (MUTATE, _MUTATE_PATTERNS, _MUTATE_PATTERNS),
 )
 
 # Curated overrides for commands whose danger is not visible in their name or
@@ -105,6 +117,57 @@ _OVERRIDES = {
   "heap dump-image": FS_WRITE,
   "proc-dump": FS_WRITE,
   "highmem-dump": FS_WRITE,
+  # writes heap-tracer .log files via GefUtil.mkstemp (source-verified)
+  "heap tracer": FS_WRITE,
+  # -- verified read-only against the managed GEF source: these print a
+  # dump of state to the command output and touch no files. Kept here
+  # (not in the marker sets) because their names contain dump/save.
+  "onegadget": READ,  # -o/--output-format selects a format, not a file
+  "kpagecache": READ,  # renders binary output via a private temp file
+  "dtor-dump": READ,
+  "slab-dump": READ,
+  "slob-dump": READ,
+  "slub-dump": READ,
+  "slub-tiny-dump": READ,
+  "buddy-dump": READ,
+  "stdio-dump": READ,
+  "iouring-dump": READ,
+  "vmalloc-dump": READ,
+  "v8-dump-space": READ,
+  "partition-alloc-dump": READ,
+  "qemu-system-memory-region-dump": READ,
+  "optee-ta-dump": READ,
+  "optee-ta-dump dir": READ,
+  "optee-ta-dump memory": READ,
+  "optee-bget-dump": READ,
+  "optee-smc-service-dump": READ,
+  "newlib-heap-dump": READ,
+  "bmalloc-heap-dump": READ,
+  "dlmalloc-heap-dump": READ,
+  "go-heap-dump": READ,
+  "hoard-heap-dump": READ,
+  "jemalloc-heap-dump": READ,
+  "libpas-heap-dump": READ,
+  "mesh-heap-dump": READ,
+  "mimalloc-heap-dump": READ,
+  "musl-heap-dump": READ,
+  "obmalloc-heap-dump": READ,
+  "rpmalloc-heap-dump": READ,
+  "scalloc-heap-dump": READ,
+  "scudo-heap-dump": READ,
+  "sfmalloc-heap-dump": READ,
+  "snmalloc-heap-dump": READ,
+  "ssmalloc-heap-dump": READ,
+  "streamflow-heap-dump": READ,
+  "supermalloc-heap-dump": READ,
+  "tbbmalloc-heap-dump": READ,
+  "tcmalloc-heap-dump": READ,
+  "tlsf-heap-dump": READ,
+  "uclibc-ng-heap-dump": READ,
+  "zend-heap-dump": READ,
+  "zig-heap-dump": READ,
+  # ambiguous (source hints at file output): left conservatively fs-write -
+  # heap tracer, smart-memory-dump, smm-dump, uclibc-ng-dump-image
 }
 
 _OVERRIDE_KEYS = sorted(_OVERRIDES, key=len, reverse=True)
@@ -128,8 +191,11 @@ def classify_gef_command(name: str, syntax: str = "", doc: str = "") -> str:
     return override
 
   text = f"{name} {syntax}".lower()
-  for classification, patterns in _ORDERED:
-    if any(pattern.search(text) for pattern in patterns):
+  name = name.lower()
+  for classification, name_patterns, text_patterns in _ORDERED:
+    if any(pattern.search(name) for pattern in name_patterns):
+      return classification
+    if any(pattern.search(text) for pattern in text_patterns):
       return classification
   return READ
 
@@ -183,6 +249,8 @@ GDB_PROCESS_VERBS = frozenset(
     "advance",
     "return",
     "target",
+    "interrupt",
+    "stop",
   }
 )
 GDB_MUTATE_VERBS = frozenset({"call", "jump", "set"})
@@ -254,6 +322,37 @@ def classify_gdb_command(command: str) -> str | None:
   if verb in GDB_PROCESS_VERBS:
     return PROCESS
   return None
+
+
+def classify_gdb_command_lines(command: str) -> tuple[str, list[str]] | None:
+  """Classify EVERY line of a raw GDB command string.
+
+  gdb.execute runs each newline-terminated line, so a smuggled second line
+  would otherwise execute without ever being policy-checked. Every
+  non-empty line must classify; ``None`` is returned when any line is
+  unrecognised. Otherwise the worst class and the per-line classes are
+  returned, so callers gate on the most dangerous line.
+  """
+  lines = [line.strip() for line in (command or "").splitlines() if line.strip()]
+  if not lines:
+    return None
+  classes: list[str] = []
+  for line in lines:
+    classification = classify_gdb_command(line)
+    if classification is None:
+      return None
+    classes.append(classification)
+  worst = max(classes, key=_CLASS_SEVERITY.get)  # type: ignore[arg-type]
+  return worst, classes
+
+
+_CLASS_SEVERITY = {
+  READ: 0,
+  FS_WRITE: 1,
+  MUTATE: 2,
+  PROCESS: 3,
+  HOST: 4,
+}
 
 
 def check(classification: str, *, granted: Iterable[str], allow_mutation: bool) -> None:

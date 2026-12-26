@@ -118,6 +118,59 @@ def test_snapshot_distinguishes_loaded_executable_from_running_target():
   bare = snapshot(BareGdb(), PlainGef())
   assert bare["executable_loaded"] is False
   assert bare["target_present"] is False
+
+
+class RunningThread:
+  def is_running(self):
+    return True
+
+
+class StoppedThread:
+  def is_running(self):
+    return False
+
+
+class SilentThread:
+  """A gdb without thread state reporting."""
+
+
+class RunningInferior:
+  pid = 4321
+  num = 1
+
+  def __init__(self, threads):
+    self._threads = threads
+
+  def threads(self):
+    return self._threads
+
+
+class FreeRunningGdb(FakeGdb):
+  """Target present and a thread actually executing."""
+
+  def __init__(self, threads):
+    self._threads = threads
+
+  def selected_inferior(self):
+    return RunningInferior(self._threads)
+
+
+def test_snapshot_reports_inferior_running_separately_from_target_present():
+  # a free-running inferior must be visible even though the agent is idle
+  free = snapshot(FreeRunningGdb([RunningThread(), StoppedThread()]), PlainGef())
+  assert free["inferior_running"] is True
+  assert free["target_present"] is True
+  assert free["executing"] is False  # agent-side busy flag, unchanged
+
+  stopped = snapshot(FreeRunningGdb([StoppedThread(), StoppedThread()]), PlainGef())
+  assert stopped["inferior_running"] is False
+  assert stopped["target_present"] is True
+
+  # threads that expose no state (or no inferior at all) are not running
+  assert snapshot(FreeRunningGdb([SilentThread()]), PlainGef())["inferior_running"] is False
+  assert snapshot(BareGdb(), PlainGef())["inferior_running"] is False
+
+  bare = snapshot(BareGdb(), PlainGef())
   assert bare["running"] is False
 
   loaded = snapshot(LoadedGdb(), PlainGef())

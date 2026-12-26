@@ -175,6 +175,11 @@ class SessionManager:
       raise KeyError(session_id)
     self._current = session_id
 
+  @property
+  def current(self) -> str | None:
+    """The session id used when no explicit id is passed, or None."""
+    return self._current
+
   def sessions(self) -> list[Session]:
     return list(self._sessions.values())
 

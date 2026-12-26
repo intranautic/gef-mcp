@@ -123,6 +123,18 @@ def test_empty_query_returns_nothing_and_limit_is_respected():
   assert len(cat.search("a", limit=1)) <= 1
 
 
+def test_empty_query_grouped_result_carries_the_same_keys_as_the_normal_path():
+  # the short-circuit used to omit the totals keys, so Tools.search_commands
+  # crashed with KeyError('unavailable_total') on an empty query
+  cat = Catalog.from_entries(ENTRIES)
+  for query in ("", "   "):
+    grouped = cat.search_grouped(query)
+    assert grouped["available"] == []
+    assert grouped["unavailable"] == []
+    assert grouped["available_total"] == 0
+    assert grouped["unavailable_total"] == 0
+
+
 X86_ONLY_ENTRY = {
   "name": "fsbase",
   "aliases": [],

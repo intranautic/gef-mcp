@@ -11,7 +11,7 @@
         "--project",
         "${CLAUDE_PLUGIN_ROOT}",
         "gef-mcp",
-        "serve",
+        "stdio",
         "--agent=claude"
       ],
       "env": {

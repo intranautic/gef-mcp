@@ -62,10 +62,12 @@ def test_file_created_lazily_on_first_record(tmp_path):
   assert len(read_entries(trace.path)) == 1
 
 
-def test_env_id_and_agent_are_respected(monkeypatch, tmp_path):
-  monkeypatch.setenv("GEF_MCP_ID", "envseed")
+def test_env_agent_is_respected_and_env_id_is_ignored(monkeypatch, tmp_path):
+  monkeypatch.setenv("GEF_MCP_ID", "my-custom-id")
   monkeypatch.setenv("GEF_MCP_AGENT", "claude-code")
   trace = Trace(home=tmp_path, enabled=True)
+  # GEF_MCP_ID is dead surface: server ids are always generated, never seeded.
+  assert trace.server_id != "my-custom-id"
   trace.record("call_started", tool="gef_run")
   (entry,) = read_entries(trace.path)
   assert entry["server"] == trace.server_id

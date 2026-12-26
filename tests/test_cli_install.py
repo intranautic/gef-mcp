@@ -249,3 +249,14 @@ def test_cli_doctor_quick_exit_zero(capsys):
   assert cli.main(["doctor", "--quick"]) == 0
   out = capsys.readouterr().out
   assert "PASS" in out and "mcp-sdk" in out
+
+
+def test_console_entry_passes_sys_argv_to_cli(monkeypatch):
+  import sys
+
+  from gef_mcp.server import app
+  seen = []
+  monkeypatch.setattr(cli, "_doctor", lambda args: seen.append(args) or 0)
+  monkeypatch.setattr(sys, "argv", ["gef-mcp", "doctor", "--quick"])
+  assert app.main() == 0
+  assert seen and seen[0].quick

@@ -66,10 +66,16 @@ def _breakpoints(gdb_mod: Any) -> list[dict]:
 def snapshot(gdb_mod: Any, gef_mod: Any | None) -> dict:
   pid = None
   threads = 0
+  inferior_running = False
   try:
     inferior = gdb_mod.selected_inferior()
     pid = getattr(inferior, "pid", None)
-    threads = len(inferior.threads() or ())
+    thread_objs = inferior.threads() or ()
+    threads = len(thread_objs)
+    # A free-running inferior (continue without a stop) is invisible in
+    # target_present; ask each thread for its running state when gdb
+    # exposes it, and report False honestly when it does not.
+    inferior_running = any(_call(t, "is_running", False) for t in thread_objs)
   except Exception:
     pass
 
@@ -110,9 +116,11 @@ def snapshot(gdb_mod: Any, gef_mod: Any | None) -> dict:
     "arch": arch,
     # `running` answers GEF's own question — is there a target to debug —
     # while `executing` says whether it is currently running. The loader
-    # fills `executing` in from the event stream.
+    # fills `executing` in from the event stream, and `inferior_running`
+    # reports whether a thread of the target is actually executing.
     "running": target_present,
     "target_present": target_present,
+    "inferior_running": inferior_running,
     "executable_loaded": executable_loaded,
     "executing": False,
     "kernel": kernel,

@@ -1,6 +1,12 @@
 import importlib.metadata
 import json
+import os
+import select
+import subprocess
+import sys
 import threading
+import time
+from pathlib import Path
 
 from gef_mcp.server import provision
 from gef_mcp.server.client import AgentError
@@ -58,7 +64,11 @@ ENTRIES = [
 
 
 def make_tools(
-  responses=None, capabilities=frozenset({"read"}), state=None, entries=None
+  responses=None,
+  capabilities=frozenset({"read"}),
+  state=None,
+  entries=None,
+  artifacts_root=None,
 ):
   agent = FakeAgent(
     responses=responses or {},
@@ -76,7 +86,34 @@ def make_tools(
   agent.start()
   mgr = SessionManager(agent_path=None, capabilities=capabilities)
   session = mgr.attach_remote(agent.path, agent.token, capabilities=capabilities)
-  return Tools(mgr), agent, session
+  return Tools(mgr, artifacts_root=artifacts_root), agent, session
+
+
+def make_entry(name, **extra):
+  base = {
+    "name": name,
+    "aliases": [],
+    "category": "03-d. Memory - Patch",
+    "summary": f"{name} summary.",
+    "doc": "",
+    "example": "",
+    "note": "",
+    "syntax": "",
+    "schema": {"type": "object", "properties": {}},
+    "preconditions": {
+      "requires_running": True,
+      "requires_kernel": False,
+      "requires_arch_set": False,
+      "required_modes": [],
+      "excluded_modes": [],
+      "required_archs": [],
+      "excluded_archs": [],
+      "modules": [],
+      "timeout": None,
+    },
+  }
+  base.update(extra)
+  return base
 
 
 def test_session_state_envelope():
@@ -129,6 +166,35 @@ def test_gdb_run_denies_unknown_verbs_and_host_verbs():
   assert tools.gdb_run("x/16i $pc")["data"]["ok"] is True
   assert tools.gdb_run("frobnicate")["data"]["error"]["code"] == "denied"
   assert tools.gdb_run("shell ls")["data"]["error"]["code"] == "host"
+  agent.stop()
+
+
+def test_gdb_run_refuses_smuggled_second_line():
+  # 'info program' alone is read-only, but a second line smuggled after a
+  # newline must never execute unclassified: the whole call is judged by
+  # the worst line, and `shell` needs the host capability it does not have.
+  tools, agent, session = make_tools()
+  env = tools.gdb_run("info program\nshell echo x > /tmp/smuggled")
+  assert env["data"].get("ok") is not True
+  assert env["data"]["error"]["code"] == "host"
+  agent.stop()
+
+
+def test_gdb_run_classifies_every_line_of_a_multiline_command():
+  # every line recognised: the call is allowed, gated by the worst class
+  tools, agent, session = make_tools(
+    capabilities=frozenset({"read", "process-control"})
+  )
+  env = tools.gdb_run("info program\ninfo registers")
+  assert env["data"]["ok"] is True
+  agent.stop()
+
+
+def test_gef_run_refuses_smuggled_second_line():
+  tools, agent, session = make_tools()
+  env = tools.gef_run("heap chunks\nshell echo x > /tmp/smuggled")
+  assert env["data"].get("ok") is not True
+  assert env["data"]["error"]["code"] == "host"
   agent.stop()
 
 
@@ -283,9 +349,85 @@ def test_gef_run_reports_a_hang_and_cancels_it():
   try:
     env = tools.gef_run("heap chunks")
     assert env["data"]["error"]["code"] == "timeout"
+    assert env["data"]["cancelled"] is True
     assert agent.cancel_calls >= 1
   finally:
     agent.stop()
+
+
+def test_gdb_run_honours_a_timeout_parameter():
+  from gef_mcp.server.sessions import SessionManager
+
+  agent = FakeAgent(
+    entries=ENTRIES, state={"gdb_version": "17.1"}, hang_methods=("command",)
+  )
+  agent.start()
+  mgr = SessionManager(agent_path=None)
+  mgr.attach_remote(agent.path, agent.token)
+  tools = Tools(mgr, default_timeout=30.0, timeout_grace=0.3)
+  try:
+    env = tools.gdb_run("x/1i $pc", timeout=0.2)
+    assert env["data"]["error"]["code"] == "timeout"
+    assert env["data"]["cancelled"] is True
+    sent = [p for m, p in agent.requests if m == "command"]
+    assert sent and sent[-1]["timeout"] == 0.2
+  finally:
+    agent.stop()
+
+
+def test_cancelled_command_is_marked_and_never_reads_as_success():
+  # an agent-side cancel (KeyboardInterrupt inside gdb.execute) must never
+  # look like a successful empty command
+  tools, agent, session = make_tools(
+    responses={
+      "command": {"ok": False, "output": "", "error": None, "cancelled": True}
+    }
+  )
+  env = tools.gef_run("heap chunks")
+  assert env["data"]["ok"] is False
+  assert env["data"]["status"] == "cancelled"
+  assert env["data"]["cancelled"] is True
+  agent.stop()
+
+
+def test_session_list_marks_the_current_session():
+  agent_a = FakeAgent(entries=ENTRIES, state={"gdb_version": "17.1"})
+  agent_b = FakeAgent(entries=ENTRIES, state={"gdb_version": "17.1"})
+  agent_a.start()
+  agent_b.start()
+  tools = Tools(SessionManager(agent_path=None))
+  try:
+    assert tools.session_list()["data"]["current"] is None
+    first = tools.session_attach(agent_a.path, agent_a.token)["data"]["session"]
+    second = tools.session_attach(agent_b.path, agent_b.token)["data"]["session"]
+    listed = tools.session_list()["data"]
+    assert listed["current"] == second
+    assert {s["id"] for s in listed["sessions"]} == {first, second}
+    tools.session_close(second)
+    assert tools.session_list()["data"]["current"] == first
+  finally:
+    agent_a.stop()
+    agent_b.stop()
+
+
+def test_unknown_explicit_session_id_gets_a_specific_error():
+  tools, agent, session = make_tools()
+  env = tools.gef_run("x/1i $pc", session="bogus-id")
+  assert env["data"]["error"]["code"] == "no-session"
+  assert "bogus-id" in env["data"]["error"]["message"]
+  assert "gef_session_list" in env["data"]["error"]["message"]
+  agent.stop()
+
+
+def test_session_open_exit_126_hints_at_executability():
+  class NotExecutableManager:
+    def create_owned(self, program=None, args=None):
+      raise SessionError("During startup program exited with code 126.")
+
+  env = Tools(NotExecutableManager()).session_open(program="/bin/true")
+  assert env["data"]["error"]["code"] == "session-start-failed"
+  joined = " ".join(env["hints"]) + env["data"]["error"]["message"]
+  assert "executable" in joined or "interpreter" in joined
 
 
 def test_interrupt_cancels_the_agent():
@@ -294,6 +436,11 @@ def test_interrupt_cancels_the_agent():
     env = tools.interrupt()
     assert env["data"]["cancelled"] is True
     assert agent.cancel_calls == 1
+    # the inferior itself is also asked to stop (best effort)
+    halt = [params for method, params in agent.requests
+            if method == "command" and params.get("command") == "interrupt"]
+    assert halt, "interrupt should also request an inferior halt"
+    assert env["data"]["halt_requested"] is True
   finally:
     agent.stop()
 
@@ -704,3 +851,222 @@ def test_repeated_envelopes_suppress_unchanged_state_echo():
   third = tools.search_commands("heap", limit=5)
   assert third["session"]["mode"] == "kernel"
   agent.stop()
+
+
+_FS_WRITE_ENTRIES = [make_entry("heap chunks"), make_entry("saveo")]
+
+
+def test_fs_write_slash_free_argument_is_confined_to_the_artifacts_root(tmp_path):
+  # a bare filename used to skip confinement entirely, so GEF resolved it
+  # against the gdb process CWD - outside the artifacts root; it must be
+  # treated as artifacts-root-relative and dispatched as an absolute path
+  # under the root
+  tools, agent, _session = make_tools(
+    entries=_FS_WRITE_ENTRIES,
+    capabilities=frozenset({"read", "fs-write"}),
+    artifacts_root=tmp_path,
+  )
+  try:
+    env = tools.gef_run("saveo -o escape7.md", allow_mutation=True)
+    assert env["data"]["ok"] is True
+    sent = [p for m, p in agent.requests if m == "command"]
+    assert sent, "the fs-write command should have been dispatched"
+    dispatched = sent[-1]["command"]
+    assert dispatched != "saveo -o escape7.md", "bare token must be rewritten"
+    written = dispatched.split("-o ", 1)[1]
+    assert Path(written).resolve() == (tmp_path / "escape7.md").resolve()
+    assert written.startswith(str(tmp_path)), "write must land under the root"
+
+    # a relative path with a slash is joined onto the root as well: GEF
+    # would otherwise resolve it against the CWD too
+    env = tools.gef_run("saveo -o sub/out.bin", allow_mutation=True)
+    assert env["data"]["ok"] is True
+    sent = [p for m, p in agent.requests if m == "command"]
+    written = sent[-1]["command"].split("-o ", 1)[1]
+    assert Path(written).resolve() == (tmp_path / "sub" / "out.bin").resolve()
+  finally:
+    agent.stop()
+
+
+def test_fs_write_quoted_absolute_path_is_denied(tmp_path):
+  # '"/abs/x"' used to pass confinement because Path() saw a quoted RELATIVE
+  # path under the root; GEF strips the quotes and writes at the absolute
+  # path. The quotes must be stripped before the path is checked.
+  tools, agent, _session = make_tools(
+    entries=_FS_WRITE_ENTRIES,
+    capabilities=frozenset({"read", "fs-write"}),
+    artifacts_root=tmp_path,
+  )
+  try:
+    env = tools.gef_run('saveo -o "/tmp/escape-quoted.bin"', allow_mutation=True)
+    assert env["data"]["error"]["code"] == "path"
+    assert not [p for m, p in agent.requests if m == "command"], (
+      "a denied fs-write must never be dispatched"
+    )
+  finally:
+    agent.stop()
+
+
+def test_fs_write_quoted_relative_shapes_are_denied_or_confined(tmp_path):
+  # quote stripping must also defuse quoted traversal and quoted tilde
+  # shapes, which GEF resolves after removing the quotes
+  tools, agent, _session = make_tools(
+    entries=_FS_WRITE_ENTRIES,
+    capabilities=frozenset({"read", "fs-write"}),
+    artifacts_root=tmp_path,
+  )
+  try:
+    for arg in ('"../../escape-quoted.bin"', '"~/escape-quoted.bin"'):
+      env = tools.gef_run(f"saveo -o {arg}", allow_mutation=True)
+      assert env["data"]["error"]["code"] == "path", arg
+    assert not [p for m, p in agent.requests if m == "command"]
+  finally:
+    agent.stop()
+
+
+def test_fs_write_previously_blocked_shapes_stay_denied(tmp_path):
+  tools, agent, _session = make_tools(
+    entries=_FS_WRITE_ENTRIES,
+    capabilities=frozenset({"read", "fs-write"}),
+    artifacts_root=tmp_path,
+  )
+  try:
+    for arg in ("/etc/passwd", "../../escape.bin", "~/escape.bin"):
+      env = tools.gef_run(f"saveo -o {arg}", allow_mutation=True)
+      assert env["data"]["error"]["code"] == "path", arg
+    assert not [p for m, p in agent.requests if m == "command"]
+  finally:
+    agent.stop()
+
+
+def test_fs_write_inside_root_absolute_path_still_succeeds(tmp_path):
+  tools, agent, _session = make_tools(
+    entries=_FS_WRITE_ENTRIES,
+    capabilities=frozenset({"read", "fs-write"}),
+    artifacts_root=tmp_path,
+  )
+  try:
+    env = tools.gef_run(
+      f"saveo -o {tmp_path / 'out.bin'}", allow_mutation=True
+    )
+    assert env["data"]["ok"] is True
+  finally:
+    agent.stop()
+
+
+def test_empty_query_returns_a_structured_empty_result():
+  # '' used to raise KeyError('unavailable_total') (internal-error via the
+  # MCP funnel); an empty query is a plausible model call and must answer
+  # with an empty, well-shaped result instead
+  tools, agent, _session = make_tools(entries=ENTRIES)
+  for query in ("", "   "):
+    env = tools.search_commands(query)
+    assert "error" not in env["data"], query
+    assert env["data"]["results"] == []
+    assert env["data"]["unavailable"] == []
+    assert env["data"]["unavailable_total"] == 0
+    assert env["data"]["total"] == 0
+    # the MCP handler funnels through tools.dispatch
+    dispatched = tools.dispatch("search_commands", query)
+    assert "error" not in dispatched["data"], query
+    assert dispatched["data"]["results"] == []
+  agent.stop()
+
+
+def test_non_positive_timeout_is_denied_without_dispatch():
+  # timeout=-5 used to reach the client socket as settimeout(-5) and surface
+  # as a misleading 'connection' error; it must be denied with the valid
+  # range before anything is sent
+  tools, agent, _session = make_tools(entries=ENTRIES)
+  for bad in (-5, 0):
+    for call in (
+      lambda t=bad: tools.gef_run("heap chunks", timeout=t),
+      lambda t=bad: tools.gdb_run("x/1i $pc", timeout=t),
+    ):
+      env = call()
+      error = env["data"]["error"]
+      assert error["code"] == "invalid-argument"
+      assert "timeout" in error["message"]
+      assert "3600" in error["message"], "the message must name the range"
+  assert not [p for m, p in agent.requests if m == "command"]
+  agent.stop()
+
+
+def test_huge_timeout_is_clamped_to_the_cap():
+  # timeout=999999 used to schedule the cancellation timer days out
+  tools, agent, _session = make_tools(entries=ENTRIES)
+  try:
+    env = tools.gef_run("heap chunks", timeout=999_999)
+    assert env["data"]["ok"] is True
+    env = tools.gdb_run("x/1i $pc", timeout=999_999)
+    assert env["data"]["ok"] is True
+    sent = [p for m, p in agent.requests if m == "command"]
+    assert [p["timeout"] for p in sent] == [3600.0, 3600.0]
+    assert all(p["timeout"] <= 3600.0 for p in sent)
+  finally:
+    agent.stop()
+
+
+def test_timeout_inside_the_range_is_sent_unchanged():
+  tools, agent, _session = make_tools(entries=ENTRIES)
+  try:
+    tools.gef_run("heap chunks", timeout=30)
+    tools.gdb_run("x/1i $pc", timeout=1.5)
+    sent = [p for m, p in agent.requests if m == "command"]
+    assert [p["timeout"] for p in sent] == [30.0, 1.5]
+  finally:
+    agent.stop()
+
+
+def test_unknown_long_session_id_is_truncated_in_the_error():
+  # the echoed id is unvalidated input; a 5000-char id used to produce a
+  # 5159-char message on every tool call
+  tools = Tools(SessionManager(agent_path=None))
+  env = tools.gef_run("heap chunks", session="A" * 5000)
+  assert env["data"]["error"]["code"] == "no-session"
+  message = env["data"]["error"]["message"]
+  assert len(message) < 400
+  assert "A" * 41 not in message
+  assert "...[truncated]" in message
+  # short ids still echo in full
+  env = tools.gef_run("heap chunks", session="bogus-id")
+  assert "bogus-id" in env["data"]["error"]["message"]
+
+
+def test_http_announce_reaches_piped_stdout_before_exit():
+  # under nohup the announce prints go to a non-tty pipe; without flush=True
+  # the generated token stays in the buffer until process exit, so an
+  # operator tailing the log never sees it while the server runs. Spawn the
+  # real server with piped stdout and read its announce while it lives.
+  script = (
+    "import threading, time;"
+    "from gef_mcp.server.http_server import serve_http;"
+    "threading.Thread("
+    "target=serve_http, kwargs={'port': 0}, daemon=True"
+    ").start();"
+    "time.sleep(120)"
+  )
+  proc = subprocess.Popen(
+    [sys.executable, "-c", script],
+    stdout=subprocess.PIPE,
+    stderr=subprocess.DEVNULL,
+  )
+  try:
+    fd = proc.stdout.fileno()
+    deadline = time.monotonic() + 30
+    data = ""
+    while time.monotonic() < deadline:
+      ready = select.select([fd], [], [], 5)[0]
+      if not ready:
+        continue
+      chunk = os.read(fd, 8192)
+      if not chunk:
+        break
+      data += chunk.decode(errors="replace")
+      if "serving http://" in data and "generated access token" in data:
+        break
+    assert "serving http://" in data, f"announce never flushed: {data!r}"
+    assert "generated access token" in data, "token print never flushed"
+  finally:
+    proc.kill()
+    proc.wait(timeout=15)

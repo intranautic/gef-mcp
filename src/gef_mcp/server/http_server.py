@@ -185,11 +185,15 @@ def serve_http(
   agent_note = agent or "unspecified"
 
   def _announce(bound: int) -> None:
+    # flush: under nohup/background the stdout pipe is not a tty, and an
+    # unflushed announce hides the bind address and generated token from the
+    # operator's log until process exit
     print(
-      f"gef-mcp http: serving http://{host}:{bound}{ENDPOINT_PATH} (agent: {agent_note})"
+      f"gef-mcp http: serving http://{host}:{bound}{ENDPOINT_PATH} (agent: {agent_note})",
+      flush=True,
     )
     if generated:
-      print(f"gef-mcp http: generated access token: {token}")
+      print(f"gef-mcp http: generated access token: {token}", flush=True)
 
   try:
     if port:

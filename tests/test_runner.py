@@ -28,6 +28,18 @@ def test_run_converts_gdb_error_to_failed_result():
   }
 
 
+def test_run_marks_a_keyboard_interrupt_as_cancelled():
+  # our own cancel path raises KeyboardInterrupt inside gdb.execute; the
+  # result must be distinguishable from a successful empty command
+  def interrupted(cmd):
+    raise KeyboardInterrupt
+
+  result = CommandRunner(interrupted).run("continue")
+  assert result["ok"] is False
+  assert result["cancelled"] is True
+  assert result["output"] == ""
+
+
 def test_run_strips_ansi_from_output():
   assert (
     CommandRunner(lambda cmd: "\x1b[32mok\x1b[0m").run("gef status")["output"] == "ok"

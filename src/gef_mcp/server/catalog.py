@@ -231,7 +231,15 @@ class Catalog:
     """
     query_tokens = _TOKEN.findall(query.lower())
     if not query_tokens:
-      return {"available": [], "unavailable": []}
+      # same keys as the normal path below: callers (Tools.search_commands)
+      # read available_total / unavailable_total, and an empty query must
+      # answer as data instead of raising KeyError
+      return {
+        "available": [],
+        "available_total": 0,
+        "unavailable": [],
+        "unavailable_total": 0,
+      }
     if unavailable_limit is None:
       unavailable_limit = limit
 

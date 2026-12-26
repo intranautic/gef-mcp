@@ -54,6 +54,11 @@ class CommandRunner:
   def run(self, command: str) -> dict:
     try:
       raw = self._execute(command)
+    except KeyboardInterrupt:
+      # our own cancel path (loader on_cancel -> SIGINT) lands here while
+      # GDB is blocked in the command: the call did not run to completion
+      # and must never read as a successful empty result
+      return {"ok": False, "output": "", "error": "cancelled", "cancelled": True}
     except Exception as exc:
       return {"ok": False, "output": "", "error": str(exc)}
     output = strip_ansi(raw or "")

@@ -1,0 +1,40 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install uv (with Python 3.14, matching requires-python)
+        uses: astral-sh/setup-uv@v6.8.0
+        with:
+          python-version: "3.14"
+          enable-cache: true
+
+      - name: Sync dev groups (lint + test)
+        run: uv sync --group dev
+
+      - name: Ruff (pinned ruleset, see [tool.ruff.lint] in pyproject.toml)
+        run: uv run ruff check src tests
+
+      - name: Install gdb
+        # gdb is only needed by tests/test_live_binaries.py, whose targets are
+        # the pwnable.tw binaries - those files exist on dev machines only, so
+        # the live cases are expected-local-only and self-skip in CI via the
+        # _skip_reason checks (missing target path -> skip, not fail).
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends gdb
+
+      - name: Test
+        run: uv run pytest -q
+
+      - name: Audit dependencies
+        run: uv run --with pip-audit pip-audit

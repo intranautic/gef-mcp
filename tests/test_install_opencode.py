@@ -78,6 +78,47 @@ def test_find_config_prefers_explicit_then_existing():
   assert str(configs[0]).endswith(".config/opencode/opencode.json")
 
 
+def test_windows_command_carries_owned_capabilities():
+  caps = "read,process-control,mutate-target,fs-write"
+  command = install_opencode.build_command(
+    interpreter="/home/folly/gef-mcp/.venv/bin/python",
+    windows=True,
+    capabilities=caps,
+  )
+  assert command[4].startswith(f"GEF_MCP_CAPABILITIES={caps} exec ")
+
+
+def test_linux_entry_sets_capabilities_in_environment(tmp_path):
+  config = tmp_path / "opencode.json"
+  config.write_text("{}")
+  caps = "read,process-control,mutate-target,fs-write"
+  install_opencode.install_opencode(
+    config_path=config, command=["gef-mcp"], verify=False, capabilities=caps
+  )
+  entry = json.loads(config.read_text())["mcp"]["servers"]["gef-mcp"]
+  assert entry["environment"] == {"GEF_MCP_CAPABILITIES": caps}
+
+
+def test_default_capabilities_cover_owned_target_control():
+  # owned sessions are MCP-launched and disposable: no other writer exists, so
+  # they get target control by default. host (shell/source/python) stays out.
+  assert install_opencode.DEFAULT_CAPABILITIES == (
+    "read,process-control,mutate-target,fs-write"
+  )
+  from gef_mcp.server.app import capabilities_from_env
+
+  import os
+
+  saved = os.environ.pop("GEF_MCP_CAPABILITIES", None)
+  try:
+    assert capabilities_from_env() == frozenset(
+      install_opencode.DEFAULT_CAPABILITIES.split(",")
+    )
+  finally:
+    if saved is not None:
+      os.environ["GEF_MCP_CAPABILITIES"] = saved
+
+
 def test_verify_uses_the_mcp_client_and_lists_tools():
   names = install_opencode.verify_stdio(
     [sys.executable, "-m", "gef_mcp.server.app"], timeout=30.0

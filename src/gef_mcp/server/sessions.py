@@ -137,10 +137,10 @@ class SessionManager:
   ) -> Session:
     """Attach to a human's agent.
 
-    A remote session defaults to read-only: the server's capabilities were
-    granted for sessions it owns, and a human's live debugger has not
-    consented to anything more. An explicit grant must be passed by the
-    caller; the MCP tool surface never does.
+    A remote session inherits this server's capabilities: the human consents
+    by running ``mcp-serve`` and handing over the socket and token, and drives
+    the agent from their MCP client. An explicit ``capabilities`` argument
+    overrides the server grant for direct/library callers.
     """
     client = AgentClient(str(socket_path), token)
     hello = client.connect()
@@ -151,7 +151,7 @@ class SessionManager:
         client=client,
         capabilities=frozenset(capabilities)
         if capabilities is not None
-        else frozenset({"read"}),
+        else self._capabilities,
         hello=hello,
       )
     )

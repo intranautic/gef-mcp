@@ -22,26 +22,42 @@ from pathlib import Path
 
 NAME = "gef-mcp"
 
+# Installed servers grant full target control to owned/attached sessions.
+# host escapes stay out unless the operator passes --capabilities.
+DEFAULT_CAPABILITIES = "read,process-control,mutate-target,fs-write"
+
 
 class VerifyError(Exception):
   """The server did not complete an MCP handshake."""
 
 
 def build_command(
-  interpreter: str, *, windows: bool, wsl: str = "wsl.exe"
+  interpreter: str,
+  *,
+  windows: bool,
+  wsl: str = "wsl.exe",
+  capabilities: str | None = None,
 ) -> list[str]:
   """The command array OpenCode should run.
 
   On Windows the server lives in WSL, so OpenCode launches it through
-  ``wsl.exe``; a config inside WSL runs the interpreter directly.
+  ``wsl.exe`` and the capabilities env var is inlined in the bash command
+  (WSL does not reliably propagate it from the Windows process environment).
+  A config inside WSL runs the interpreter directly and carries the grant in
+  the entry's ``environment`` block instead (see install_opencode).
+  ``capabilities=None`` means DEFAULT_CAPABILITIES; "" means no grant beyond
+  the server's own defaults.
   """
+  if capabilities is None:
+    capabilities = DEFAULT_CAPABILITIES
+  env_prefix = f"GEF_MCP_CAPABILITIES={capabilities} " if capabilities else ""
   if windows:
     return [
       wsl,
       "-e",
       "bash",
       "-lc",
-      f"exec {shlex.quote(interpreter)} -m gef_mcp.server.app",
+      f"{env_prefix}exec {shlex.quote(interpreter)} -m gef_mcp.server.app",
     ]
   return [interpreter, "-m", "gef_mcp.server.app"]
 
@@ -129,13 +145,24 @@ def install_opencode(
   wsl: str = "wsl.exe",
   verify: bool = True,
   timeout: float = 30.0,
+  capabilities: str | None = None,
 ) -> dict:
-  """Verify the server and merge it into the OpenCode config."""
+  """Verify the server and merge it into the OpenCode config.
+
+  ``capabilities=None`` writes no grant (the server's own defaults apply);
+  pass a CSV such as DEFAULT_CAPABILITIES to pin the grant in the config.
+  On Windows it must already be inlined in ``command`` by build_command.
+  """
   path = Path(config_path) if config_path is not None else find_config()
   if windows is None:
     windows = str(path).startswith("/mnt/")
   if command is None:
-    command = build_command(interpreter or sys.executable, windows=windows, wsl=wsl)
+    command = build_command(
+      interpreter or sys.executable,
+      windows=windows,
+      wsl=wsl,
+      capabilities=capabilities,
+    )
 
   tools: list[str] = []
   if verify:
@@ -154,7 +181,10 @@ def install_opencode(
   data.setdefault("$schema", "https://opencode.ai/config.json")
   mcp = data.setdefault("mcp", {})
   servers = mcp.setdefault("servers", {})
-  servers[name] = {"type": "local", "command": list(command)}
+  entry: dict = {"type": "local", "command": list(command)}
+  if capabilities and not windows:
+    entry["environment"] = {"GEF_MCP_CAPABILITIES": capabilities}
+  servers[name] = entry
   path.write_text(json.dumps(data, indent=2) + "\n")
 
   return {"name": name, "config": str(path), "command": list(command), "tools": tools}
@@ -176,11 +206,20 @@ def main(argv: list[str] | None = None) -> int:
   parser.add_argument(
     "--no-verify", action="store_true", help="skip the MCP handshake check"
   )
+  parser.add_argument(
+    "--capabilities",
+    default=DEFAULT_CAPABILITIES,
+    help=f"GEF_MCP_CAPABILITIES for the installed server (default: {DEFAULT_CAPABILITIES}; add host only deliberately)",
+  )
   args = parser.parse_args(argv)
 
   path = Path(args.config) if args.config else find_config()
   windows = args.windows or str(path).startswith("/mnt/")
-  command = build_command(args.interpreter or sys.executable, windows=windows)
+  command = build_command(
+    args.interpreter or sys.executable,
+    windows=windows,
+    capabilities=args.capabilities,
+  )
 
   try:
     result = install_opencode(
@@ -190,12 +229,14 @@ def main(argv: list[str] | None = None) -> int:
       interpreter=args.interpreter,
       windows=windows,
       verify=not args.no_verify,
+      capabilities=args.capabilities,
     )
   except VerifyError as exc:
     print(f"not installing: {exc}", file=sys.stderr)
     return 1
 
   print(f"installed {result['name']} into {result['config']}")
+  print(f"  capabilities: {args.capabilities}")
   print(f"  command: {' '.join(result['command'])}")
   if result["tools"]:
     print(f"  verified: {len(result['tools'])} tools")

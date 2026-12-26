@@ -10,6 +10,7 @@ from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
+from gef_mcp.agent.runner import error_line_in_output
 from gef_mcp.server import output, policy
 from gef_mcp.server.catalog import Catalog, CatalogEntry
 from gef_mcp.server.client import AgentError
@@ -183,15 +184,40 @@ class Tools:
     if classification != policy.READ:
       self._audit.record(session.id, tool, {"command": command}, "allowed")
     capped = output.cap(result.get("output", ""), self._max_bytes)
+    ok = bool(result.get("ok"))
+    error = result.get("error")
+    if ok:
+      # an agent that did not raise (older shim, GDB's print-and-continue
+      # failures) must not turn a failed command into ok:true
+      line = error_line_in_output(capped["text"])
+      if line is not None:
+        ok, error = False, line
     payload = {
-      "ok": result.get("ok"),
-      "error": result.get("error"),
+      "ok": ok,
+      "status": "success" if ok else "command-error",
+      "error": error,
       "output": capped["text"],
       "bytes": capped["bytes"],
       "total_bytes": capped["total_bytes"],
     }
+    hints = (
+      []
+      if ok
+      else [
+        "the command reported an error; do not assume the requested effect "
+        "happened - check error/output, then search for the right command "
+        "or session state"
+      ]
+    )
+    if not ok and "Cannot insert breakpoint" in f"{error}\n{capped['text']}":
+      hints.append(
+        "a breakpoint could not be inserted (often a PIE file offset used as "
+        "an absolute address); delete or disable it, or break at the "
+        "relocated address after starti, then retry - a stale breakpoint "
+        "aborts later resume commands"
+      )
     return output.envelope(
-      state=state, payload=payload, hints=[], truncated=capped["truncated"]
+      state=state, payload=payload, hints=hints, truncated=capped["truncated"]
     )
 
   def interrupt(self, session: str | None = None) -> dict:
@@ -252,8 +278,10 @@ class Tools:
     if error is not None:
       return error
 
-    matches = catalog.search(query, state=state, limit=100_000)
-    page = output.paginate(matches, offset=offset, limit=limit)
+    grouped = catalog.search_grouped(
+      query, state=state, limit=100_000, unavailable_limit=max(1, limit)
+    )
+    page = output.paginate(grouped["available"], offset=offset, limit=limit)
     results = []
     truncated = False
     for entry in page["items"]:
@@ -261,17 +289,32 @@ class Tools:
       truncated = _cap_entry_fields(payload) or truncated
       results.append(payload)
 
+    unavailable = []
+    for entry, reason in grouped["unavailable"]:
+      payload = asdict(entry)
+      payload["unavailable_reason"] = reason
+      truncated = _cap_entry_fields(payload) or truncated
+      unavailable.append(payload)
+
+    hints = []
+    if grouped["unavailable_total"]:
+      hints.append(
+        f"{grouped['unavailable_total']} relevant command(s) cannot run in "
+        "the current session state; see unavailable[].unavailable_reason"
+      )
     return output.envelope(
       state=state,
       payload={
         "query": query,
         "results": results,
+        "unavailable": unavailable,
+        "unavailable_total": grouped["unavailable_total"],
         "offset": page["offset"],
         "limit": page["limit"],
         "total": page["total"],
         "has_more": page["has_more"],
       },
-      hints=[],
+      hints=hints,
       truncated=truncated,
     )
 

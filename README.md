@@ -37,8 +37,9 @@ It starts the server through the `mcp` package's stdio client and checks that al
 tools answer, then merges a `mcp.servers.gef-mcp` entry into the OpenCode global config
 (`~/.config/opencode/opencode.json`, or the Windows user's config when run from WSL,
 wrapped in `wsl.exe`). Existing settings are preserved and the old file is kept as
-`.bak`. Use `--config PATH`, `--name`, `--interpreter`, or `--no-verify` to override
-the defaults.
+`.bak`. Use `--config PATH`, `--name`, `--interpreter`, `--capabilities CSV`, or
+`--no-verify` to override the defaults. The default grant is
+`read,process-control,mutate-target,fs-write` (see Safety).
 
 ### Attaching to a GDB you already have open
 
@@ -50,28 +51,32 @@ In your own GDB, typically inside tmux:
 ```
 
 `mcp-serve` prints a socket path and a one-time token. Hand both to the agent, which
-calls `gef_session_attach`. Nothing about your session is changed, and GEF itself is
-never modified — the agent registers plain GDB commands and reads GEF only through
-its public objects.
+calls `gef_session_attach` and then drives that session with the server's
+capabilities, exactly like an owned one. GEF itself is never modified — the agent
+registers plain GDB commands and reads GEF only through its public objects.
 
 ### Safety
 
-Everything is read-only by default. A mutating command needs `allow_mutation=true` on
-the call; process-control and host commands additionally need a session capability
-granted out of band, which the model cannot raise. Output is capped and paginated, and
-every non-read call is written to an audit log.
-
-A session you attach to with `gef_session_attach` is **always read-only**, whatever the
-server was started with: the server's capabilities were granted for sessions it owns,
-and your live debugger has not consented to more.
+You drive the agent through your MCP client, so sessions are built for autonomous
+control: owned and attached sessions alike carry the server's capabilities
+(`read,process-control,mutate-target,fs-write` by default). Attaching with
+`gef_session_attach` is the consent point for your own GDB — you ran `mcp-serve`
+and handed over the socket and token. Non-read commands still need
+`allow_mutation=true` on the individual call, `fs-write` output is confined to the
+artifacts root, and `host` commands (shell/python/source escapes) are **not**
+granted unless you add `host` to `GEF_MCP_CAPABILITIES` deliberately. Capabilities
+come from server configuration only; no tool call can raise them. Output is capped
+and paginated, every non-read call is written to an audit log, and a command whose
+output carries a GDB/GEF error line comes back `ok: false` / `status:
+"command-error"` rather than success.
 
 ### Configuration
 
 | Variable | Meaning |
 |---|---|
 | `GEF_MCP_HOME` | Managed home (default `~/.local/share/gef-mcp`) |
-| `GEF_MCP_CAPABILITIES` | Comma-separated capabilities for owned sessions (default `read`) |
-| `GEF_MCP_ARTIFACTS` | Root that `fs-write` commands are confined to |
+| `GEF_MCP_CAPABILITIES` | Comma-separated capabilities for owned and attached sessions (default `read,process-control,mutate-target,fs-write`; `host` is opt-in only) |
+| `GEF_MCP_ARTIFACTS` | Root that `fs-write` commands are confined to (default `${GEF_MCP_HOME}/artifacts`) |
 
 A hung command is cancelled automatically at its timeout, and `gef_interrupt` cancels
 whatever the session is doing — including while GDB's main thread is blocked.

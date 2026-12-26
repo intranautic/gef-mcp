@@ -22,6 +22,36 @@ def digest(path: Path):
 
 
 @pytest.mark.integration
+def test_owned_session_can_start_and_step():
+  # regression: owned GDBs launched by the manager aborted every resume
+  # command ("Command aborted.") even with process-control granted
+  from gef_mcp.server import policy
+
+  mgr = SessionManager(
+    agent_path=Path("src/gef_mcp_agent.py").resolve(),
+    capabilities=frozenset(policy.OWNED_CAPABILITIES),
+  )
+  tools = Tools(mgr)
+  try:
+    tools.session_open(program="/bin/true")
+
+    started = tools.gdb_run("starti", allow_mutation=True)
+    assert started["data"]["ok"] is True, started["data"]
+
+    def rip() -> str:
+      out = tools.gdb_run("info registers rip")
+      assert out["data"]["ok"] is True
+      return out["data"]["output"]
+
+    before = rip()
+    stepped = tools.gdb_run("stepi", allow_mutation=True)
+    assert stepped["data"]["ok"] is True, stepped["data"]
+    assert rip() != before
+  finally:
+    mgr.close_all()
+
+
+@pytest.mark.integration
 def test_owned_session_end_to_end_and_user_config_untouched():
   watched = [
     Path.home() / ".gdbinit",

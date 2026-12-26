@@ -139,18 +139,19 @@ def test_gef_run_still_runs_a_known_gef_command():
     agent.stop()
 
 
-def test_remote_sessions_are_read_only_even_when_the_server_is_elevated():
+def test_remote_sessions_inherit_the_server_capabilities():
+  # a remote session's consent is the human running mcp-serve and handing over
+  # the socket+token; after that the agent drives it like an owned session
   from gef_mcp.server.sessions import SessionManager
   from tests.fake_agent import FakeAgent
 
   agent = FakeAgent(entries=ENTRIES, state={"gdb_version": "17.1"})
   agent.start()
-  mgr = SessionManager(
-    agent_path=None, capabilities=frozenset({"read", "mutate-target", "host"})
-  )
+  granted = frozenset({"read", "mutate-target", "process-control", "fs-write"})
+  mgr = SessionManager(agent_path=None, capabilities=granted)
   try:
     session = mgr.attach_remote(agent.path, agent.token)
-    assert session.capabilities == frozenset({"read"})
+    assert session.capabilities == granted
   finally:
     agent.stop()
 
@@ -189,7 +190,9 @@ def test_capabilities_come_from_the_environment(monkeypatch):
   from gef_mcp.server.app import capabilities_from_env
 
   monkeypatch.delenv("GEF_MCP_CAPABILITIES", raising=False)
-  assert capabilities_from_env() == frozenset({"read"})
+  assert capabilities_from_env() == frozenset(
+    {"read", "process-control", "mutate-target", "fs-write"}
+  )
 
   monkeypatch.setenv("GEF_MCP_CAPABILITIES", "read, mutate-target ,host")
   assert capabilities_from_env() == frozenset({"read", "mutate-target", "host"})

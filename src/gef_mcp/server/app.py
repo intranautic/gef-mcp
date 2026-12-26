@@ -9,24 +9,46 @@ from pathlib import Path
 from gef_mcp.server.sessions import SessionManager
 from gef_mcp.server.tools.meta import Tools
 
-INSTRUCTIONS = """gef-mcp drives GDB through the bata24/gef extension.
+INSTRUCTIONS = """gef-mcp drives GDB through the bata24/gef extension for vulnerability
+research and exploit development. The human drives you through this client;
+take control of the session autonomously within the rules below.
 
 Tools:
 - gef_session_open: start an owned GDB session against the managed GEF instance.
 - gef_session_attach: attach to an agent a human started with mcp-serve.
 - gef_session_list / gef_session_close: see and close sessions.
 - gef_session_state: which session, target, mode and GEF you are talking to.
-- gef_search_commands: find the right GEF command for an intent; results are
-  filtered to what can run in the session's current state.
+- gef_search_commands: find the right GEF command for an intent. Results are
+  split into commands that can run now and unavailable ones with the reason.
 - gef_command_detail: schema, example, caveats and preconditions for one command.
 - gef_run: run any GEF command by name.
-- gdb_run: raw GDB escape hatch, allowlisted to inspection verbs.
+- gdb_run: stock GDB verbs (run/step/break/x/info/...), allowlisted.
+- gef_interrupt: cancel a blocked command.
+
+Research workflow - search before you run, GEF has a command for most things
+stock GDB does not:
+- Recon on a loaded binary: checksec, vmmap, context, disassembly, xrefs,
+  got/plt, symbols. These work before the target runs.
+- Live target (after run/continue to a stop): registers, backtrace, heap
+  chunks/bins/arenas/top, search memory/patterns, canary. Heap commands need
+  a running, stopped target - check unavailable[] instead of guessing.
+- Kernel/QEMU: kernel commands need a KGDB/QEMU-gdbstub session; in a plain
+  userspace session they appear under unavailable with that reason.
+- Set breakpoints by address or symbol, verify with session state, then
+  continue/step. A failed breakpoint must come back ok:false - trust
+  status/error over output text. On PIE binaries a file offset is not an
+  absolute address: starti first and break at the relocated address (or
+  search for GEF's entry-break), and delete any breakpoint GDB says it
+  cannot insert - it aborts later resume commands.
 
 Rules:
-- Search before you run. GEF has a command for most things GDB does not.
-- Everything is read-only by default. A mutating command needs
-  allow_mutation=true on the call; process-control and host commands need a
-  session capability that you cannot grant yourself.
+- Sessions (owned and attached alike) carry the server's capabilities:
+  read, process-control, mutate-target and fs-write. host commands
+  (shell/python/source escapes) are not granted.
+- Non-read commands still need allow_mutation=true on the individual call.
+  Reads never do. fs-write output is confined to the artifacts root.
+- If a command is unavailable, name the state change that unlocks it
+  (run the target, attach a kernel target, load a program).
 - Output is capped and paginated; use the returned offsets instead of guessing.
 """
 
@@ -48,11 +70,14 @@ def default_agent_path() -> Path:
 
 
 def capabilities_from_env() -> frozenset:
-  """Capabilities granted to sessions this server owns.
+  """Capabilities granted to sessions of this server (owned and attached).
 
   Granted out of band by the operator; the model can never raise them.
+  Default is full target control without host escapes (see policy).
   """
-  raw = os.environ.get("GEF_MCP_CAPABILITIES", "read")
+  from gef_mcp.server.policy import OWNED_CAPABILITIES_CSV
+
+  raw = os.environ.get("GEF_MCP_CAPABILITIES", OWNED_CAPABILITIES_CSV)
   return frozenset(part.strip() for part in raw.split(",") if part.strip())
 
 
@@ -143,8 +168,19 @@ def build_server(tools: Tools):
   return server
 
 
+def default_artifacts_root() -> Path:
+  """Where fs-write output lands when GEF_MCP_ARTIFACTS is not set."""
+  home = os.environ.get("GEF_MCP_HOME")
+  base = Path(home) if home else Path.home() / ".local" / "share" / "gef-mcp"
+  return base / "artifacts"
+
+
 def main() -> None:
-  artifacts = os.environ.get("GEF_MCP_ARTIFACTS")
+  artifacts = os.environ.get("GEF_MCP_ARTIFACTS") or str(default_artifacts_root())
+  try:
+    Path(artifacts).mkdir(parents=True, exist_ok=True)
+  except OSError:
+    pass
   manager = SessionManager(
     agent_path=default_agent_path(), capabilities=capabilities_from_env()
   )

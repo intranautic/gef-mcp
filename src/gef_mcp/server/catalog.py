@@ -54,6 +54,26 @@ def _tokens(text: str) -> set:
   return set(_TOKEN.findall(text.lower()))
 
 
+# Research vocabulary -> tokens actually present in GEF names/categories/text.
+# Without this, "kernel" matched stray doc mentions (rp/ps) while the real
+# kernel commands (ktask, ksyms, ... in category 06-*, modes qemu/kgdb) scored 0.
+_SYNONYMS = {
+  "kernel": ("qemu", "kgdb", "kvm"),
+  "protections": ("checksec", "canary", "nx", "pie", "relro"),
+  "mitigations": ("checksec", "canary", "nx", "pie", "relro"),
+  "heap": ("tcache", "malloc", "chunk", "chunks", "bin", "bins", "arena"),
+  "rop": ("gadget", "gadgets"),
+  "gadgets": ("rop", "gadget"),
+  "crash": ("context", "backtrace", "xinfo", "vmmap"),
+  "syscall": ("syscalls",),
+  "syscalls": ("syscall",),
+  "mappings": ("vmmap", "maps", "proc"),
+  "breakpoints": ("break", "breakpoint"),
+  "pattern": ("cyclic",),
+  "exploit": ("gadget", "gadgets", "pattern", "canary"),
+}
+
+
 def _score(entry: CatalogEntry, query_tokens: list) -> float:
   name_tokens = _tokens(entry.name)
   for alias in entry.aliases:
@@ -63,36 +83,49 @@ def _score(entry: CatalogEntry, query_tokens: list) -> float:
 
   score = 0.0
   for token in query_tokens:
-    if token in name_tokens:
+    expanded = {token, *_SYNONYMS.get(token, ())}
+    if expanded & name_tokens:
       score += 3.0
-    if token in category_tokens:
-      score += 1.5
-    if token in text_tokens:
+    if (expanded & category_tokens) or (
+      token == "kernel" and entry.category.startswith("06")
+    ):
+      score += 2.0
+    if expanded & text_tokens:
       score += 1.0
+  phrase = " ".join(query_tokens)
+  if phrase and phrase in entry.name.lower():
+    score += 6.0
   return score
+
+
+def _blocker(entry: CatalogEntry, state: dict) -> str | None:
+  """Why this command cannot run in the session's current state, or None."""
+  pre = entry.preconditions or {}
+  present = state.get("target_present", state.get("running"))
+  required_modes = pre.get("required_modes") or []
+  if required_modes and state.get("mode") not in required_modes:
+    return (
+      f"requires mode {' or '.join(required_modes)} (current mode: {state.get('mode')})"
+    )
+  if state.get("mode") in (pre.get("excluded_modes") or []):
+    return f"not available in {state.get('mode')} mode"
+  if pre.get("requires_kernel") and state.get("kernel") is not True:
+    return "requires a kernel target (QEMU gdbstub or KGDB session)"
+  if pre.get("requires_arch_set") and state.get("arch") is None:
+    return "requires a target architecture (load a program first)"
+  required_archs = pre.get("required_archs") or []
+  if required_archs and state.get("arch") not in required_archs:
+    return f"requires arch {' or '.join(required_archs)} (current: {state.get('arch')})"
+  if state.get("arch") in (pre.get("excluded_archs") or []):
+    return f"not available for arch {state.get('arch')}"
+  if pre.get("requires_running") and present is False:
+    return "requires a running target (run/continue to a stop first)"
+  return None
 
 
 def _applicable(entry: CatalogEntry, state: dict) -> bool:
   """Would this command even run in the session's current state?"""
-  pre = entry.preconditions or {}
-  present = state.get("target_present", state.get("running"))
-  if pre.get("requires_running") and present is False:
-    return False
-  required_modes = pre.get("required_modes") or []
-  if required_modes and state.get("mode") not in required_modes:
-    return False
-  if state.get("mode") in (pre.get("excluded_modes") or []):
-    return False
-  if pre.get("requires_kernel") and state.get("kernel") is not True:
-    return False
-  if pre.get("requires_arch_set") and state.get("arch") is None:
-    return False
-  required_archs = pre.get("required_archs") or []
-  if required_archs and state.get("arch") not in required_archs:
-    return False
-  if state.get("arch") in (pre.get("excluded_archs") or []):
-    return False
-  return True
+  return _blocker(entry, state) is None
 
 
 class Catalog:
@@ -118,17 +151,46 @@ class Catalog:
     return list(self._entries)
 
   def search(self, query: str, state: dict | None = None, limit: int = 10) -> list:
+    return self.search_grouped(query, state=state, limit=limit)["available"]
+
+  def search_grouped(
+    self,
+    query: str,
+    state: dict | None = None,
+    limit: int = 10,
+    unavailable_limit: int | None = None,
+  ) -> dict:
+    """Ranked matches split by whether they can run in ``state``.
+
+    Unavailable-but-relevant commands are reported with the blocking reason
+    instead of being silently filtered, so the agent can tell "no such
+    command" from "not in this state yet" (e.g. heap before run, kernel
+    commands outside a KGDB/QEMU session).
+    """
     query_tokens = _TOKEN.findall(query.lower())
     if not query_tokens:
-      return []
+      return {"available": [], "unavailable": []}
+    if unavailable_limit is None:
+      unavailable_limit = limit
 
-    scored = []
+    available, unavailable = [], []
     for entry in self._entries:
-      if state is not None and not _applicable(entry, state):
-        continue
       score = _score(entry, query_tokens)
-      if score > 0:
-        scored.append((score, entry))
+      if score <= 0:
+        continue
+      reason = _blocker(entry, state) if state is not None else None
+      if reason is None:
+        available.append((score, entry))
+      else:
+        unavailable.append((score, entry, reason))
 
-    scored.sort(key=lambda pair: (-pair[0], len(pair[1].name)))
-    return [entry for _, entry in scored[:limit]]
+    available.sort(key=lambda pair: (-pair[0], len(pair[1].name)))
+    unavailable.sort(key=lambda pair: (-pair[0], len(pair[1].name)))
+    return {
+      "available": [entry for _, entry in available[:limit]],
+      "available_total": len(available),
+      "unavailable": [
+        (entry, reason) for _, entry, reason in unavailable[:unavailable_limit]
+      ],
+      "unavailable_total": len(unavailable),
+    }

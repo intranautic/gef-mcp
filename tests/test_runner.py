@@ -32,3 +32,21 @@ def test_run_strips_ansi_from_output():
   assert (
     CommandRunner(lambda cmd: "\x1b[32mok\x1b[0m").run("gef status")["output"] == "ok"
   )
+
+
+def test_run_reports_gdb_error_text_as_failure():
+  # gdb.execute(to_string=True) does not raise for every failure: setting a
+  # breakpoint on an undefined function prints the error and returns normally.
+  output = 'Function "__libc_start_main" not defined.\n'
+  result = CommandRunner(lambda cmd: output).run("break __libc_start_main")
+  assert result["ok"] is False
+  assert result["output"] == output
+  assert "not defined" in result["error"]
+
+
+def test_run_keeps_success_when_error_words_are_data():
+  # the same words inside inspected memory are data, not a failed command
+  output = '0x5555: "Function not defined in this string"\nBreakpoint 1 at 0x1234\n'
+  result = CommandRunner(lambda cmd: output).run("x/s 0x5555")
+  assert result["ok"] is True
+  assert result["error"] is None

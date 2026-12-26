@@ -19,6 +19,15 @@ FS_WRITE = "fs-write"
 PROCESS = "process-control"
 HOST = "host"
 
+# Capabilities granted to sessions of a server started for vulnerability
+# research: the agent must be able to run/step a target, patch it and dump
+# artifacts autonomously. HOST (shell/python/source escapes from the target
+# session into the operator's machine) is deliberately excluded; an operator
+# can add it via GEF_MCP_CAPABILITIES. Every non-read call still needs a
+# per-call allow_mutation=True.
+OWNED_CAPABILITIES = (READ, PROCESS, MUTATE, FS_WRITE)
+OWNED_CAPABILITIES_CSV = ",".join(OWNED_CAPABILITIES)
+
 
 class PolicyError(Exception):
   def __init__(self, code: str, message: str) -> None:
@@ -166,6 +175,7 @@ GDB_PROCESS_VERBS = frozenset(
     "nexti",
     "continue",
     "run",
+    "starti",
     "attach",
     "detach",
     "kill",

@@ -127,6 +127,70 @@ def test_oversized_output_is_capped_and_flagged():
   agent.stop()
 
 
+def test_remote_session_can_write_with_per_call_opt_in():
+  # attach through the tool surface (no explicit capabilities argument):
+  # the session must inherit the server grant, still gated per call
+  agent = FakeAgent(
+    entries=ENTRIES,
+    state={
+      "gdb_version": "17.1",
+      "mode": "userspace",
+      "arch": "x86_64",
+      "running": True,
+      "kernel": False,
+    },
+  )
+  agent.start()
+  try:
+    mgr = SessionManager(
+      agent_path=None, capabilities=frozenset({"read", "mutate-target"})
+    )
+    tools = Tools(mgr)
+    attached = tools.session_attach(agent.path, agent.token)
+    sid = attached["data"]["session"]
+    assert tools.gef_run("patch", session=sid)["data"]["error"]["code"] == (
+      "mutate-target"
+    )  # per-call opt-in still required
+    assert (
+      tools.gef_run("patch", allow_mutation=True, session=sid)["data"]["ok"] is True
+    )
+  finally:
+    agent.stop()
+
+
+def test_run_flags_gdb_error_text_even_when_agent_says_ok():
+  # an older agent (or one that did not raise) must not produce ok:true for a
+  # breakpoint that was never set
+  output = 'Function "__libc_start_main" not defined.\n'
+  tools, agent, session = make_tools(
+    responses={"command": {"ok": True, "output": output, "error": None}}
+  )
+  env = tools.gdb_run("break __libc_start_main")
+  assert env["data"]["ok"] is False
+  assert env["data"]["status"] == "command-error"
+  assert "not defined" in env["data"]["error"]
+  assert env["hints"]
+  agent.stop()
+
+
+def test_run_hint_names_uninsertable_breakpoint():
+  # a PIE file offset used as an absolute address cannot be inserted, and
+  # the stale breakpoint then aborts every later resume command
+  tools, agent, session = make_tools(
+    responses={
+      "command": {
+        "ok": True,
+        "output": "Warning:\nCannot insert breakpoint 1.\nCannot access memory at address 0x2db0\n",
+        "error": None,
+      }
+    },
+    capabilities=frozenset({"read", "process-control"}),
+  )
+  env = tools.gdb_run("run", allow_mutation=True)
+  assert any("breakpoint" in h for h in env["hints"])
+  agent.stop()
+
+
 def test_session_attach_list_and_close():
   agent = FakeAgent(
     entries=ENTRIES,

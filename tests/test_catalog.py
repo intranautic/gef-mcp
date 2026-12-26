@@ -95,6 +95,28 @@ def test_alias_lookup_and_missing_name():
   assert cat.get("nope") is None
 
 
+def test_kernel_intent_matches_kernel_category_commands():
+  cat = Catalog.from_entries(ENTRIES)
+  kgdb = {"running": True, "mode": "kgdb", "arch": "x86_64", "kernel": True}
+  names = [e.name for e in cat.search("kernel", state=kgdb)]
+  assert "kwalk rbtree" in names
+
+
+def test_search_grouped_explains_unavailable_commands():
+  cat = Catalog.from_entries(ENTRIES)
+  stopped = {"running": False, "mode": "userspace", "arch": "x86_64", "kernel": False}
+  grouped = cat.search_grouped("kernel", state=stopped)
+  available = [e.name for e in grouped["available"]]
+  unavailable = {e.name: reason for e, reason in grouped["unavailable"]}
+  assert "kwalk rbtree" not in available
+  assert "kwalk rbtree" in unavailable
+  assert "kgdb" in unavailable["kwalk rbtree"]
+
+  grouped = cat.search_grouped("heap", state=stopped)
+  unavailable = {e.name: reason for e, reason in grouped["unavailable"]}
+  assert "running" in unavailable["heap chunks"]
+
+
 def test_empty_query_returns_nothing_and_limit_is_respected():
   cat = Catalog.from_entries(ENTRIES)
   assert cat.search("") == []

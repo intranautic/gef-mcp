@@ -27,16 +27,18 @@ venv next to `gef.py`. Your own GEF — `~/.gdbinit`, `~/.gef.rc`, `~/.gef/` and
 
 ### MCP client configuration
 
-```json
-{
-  "mcpServers": {
-    "gef-mcp": {
-      "command": "wsl",
-      "args": ["-e", "bash", "-lc", "cd ~/gef-mcp && uv run gef-mcp"]
-    }
-  }
-}
+For OpenCode, run the installer:
+
+```bash
+uv run gef-mcp-install-opencode
 ```
+
+It starts the server through the `mcp` package's stdio client and checks that all ten
+tools answer, then merges a `mcp.servers.gef-mcp` entry into the OpenCode global config
+(`~/.config/opencode/opencode.json`, or the Windows user's config when run from WSL,
+wrapped in `wsl.exe`). Existing settings are preserved and the old file is kept as
+`.bak`. Use `--config PATH`, `--name`, `--interpreter`, or `--no-verify` to override
+the defaults.
 
 ### Attaching to a GDB you already have open
 

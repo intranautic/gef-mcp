@@ -128,3 +128,7 @@ def main() -> None:
         server.run("stdio")
     finally:
         manager.close_all()
+
+
+if __name__ == "__main__":
+    main()

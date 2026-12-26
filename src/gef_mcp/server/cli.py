@@ -1,13 +1,14 @@
-"""The single ``gef-mcp`` command: serve (default), install, doctor, http, logs, hook.
+"""The single ``gef-mcp`` command: stdio, install, doctor, http, logs, hook.
 
-    gef-mcp                        run the MCP server over stdio
+    gef-mcp                        show command help
+    gef-mcp stdio                  run the MCP server over stdio
     gef-mcp install <agent>...     register the server with MCP clients
     gef-mcp doctor                 diagnose the installation
     gef-mcp http                   serve Streamable HTTP (loopback, token)
     gef-mcp logs                   export session traces to a support ZIP
     gef-mcp hook                   link an agent transcript to the next server start
 
-MCP clients launch the bare command, so no arguments must keep serving.
+MCP clients should launch ``gef-mcp stdio`` explicitly.
 Subcommand implementations import lazily so none of them boot the server.
 """
 
@@ -27,6 +28,8 @@ def _doctor(args: argparse.Namespace) -> int:
   argv: list[str] = []
   if args.quick:
     argv.append("--quick")
+  if getattr(args, "json", False):
+    argv.append("--json")
   if args.timeout != 30.0:
     argv += ["--timeout", str(args.timeout)]
   return doctor.main(argv)
@@ -75,7 +78,7 @@ def build_parser() -> argparse.ArgumentParser:
     prog="gef-mcp",
     description=(
       "gef-mcp: the bata24/GEF GDB extension as an MCP server. "
-      "Run with no arguments to serve over stdio; `install <agent>` registers "
+      "Run `stdio` to serve over stdio; `install <agent>` registers "
       "the server with an MCP client; `doctor` diagnoses the installation."
     ),
   )
@@ -88,6 +91,9 @@ def build_parser() -> argparse.ArgumentParser:
   )
   p_doctor.add_argument(
     "--timeout", type=float, default=30.0, help="handshake timeout in seconds"
+  )
+  p_doctor.add_argument(
+    "--json", action="store_true", help="print schema-versioned JSON diagnostics"
   )
 
   p_install = sub.add_parser(
@@ -124,8 +130,8 @@ def build_parser() -> argparse.ArgumentParser:
     "--no-verify", action="store_true", help="skip the MCP handshake check"
   )
 
-  p_serve = sub.add_parser("serve", help="run the MCP server over stdio (the default)")
-  p_serve.add_argument(
+  p_stdio = sub.add_parser("stdio", help="run the MCP server over stdio")
+  p_stdio.add_argument(
     "--agent",
     help="agent host launching this server; recorded in session traces",
   )
@@ -150,6 +156,17 @@ def build_parser() -> argparse.ArgumentParser:
     "--home",
     help="gef-mcp home to collect from (default GEF_MCP_HOME or ~/.local/share/gef-mcp)",
   )
+  p_logs.add_argument(
+    "--preview", action="store_true", help="show selected members and sizes without writing"
+  )
+  p_logs.add_argument(
+    "--include-traces", action="store_true",
+    help="include sanitized summaries of current-format traces",
+  )
+  p_logs.add_argument(
+    "--max-bytes", type=int, default=10 * 1024 * 1024,
+    help="maximum selected payload size (default: 10485760)",
+  )
 
   p_hook = sub.add_parser(
     "hook",
@@ -158,6 +175,11 @@ def build_parser() -> argparse.ArgumentParser:
   p_hook.add_argument("--agent", required=True, help="agent host kind, e.g. claude")
   p_hook.add_argument(
     "--session-path", required=True, help="path of the agent transcript to correlate"
+  )
+  p_hook.add_argument(
+    "--enable-history",
+    action="store_true",
+    help="allow writing a transcript-link handoff when persistent history is disabled",
   )
   return parser
 
@@ -181,10 +203,19 @@ def _http(args: argparse.Namespace) -> int:
 def _logs(args: argparse.Namespace) -> int:
   from pathlib import Path
 
-  from gef_mcp.server.logs import build_archive
+  from gef_mcp.server.logs import build_archive, preview_archive
 
-  result = build_archive(out=args.out, home=Path(args.home) if args.home else None)
-  print(f"wrote {result['archive']} ({len(result['files'])} files)")
+  options = {
+    "home": Path(args.home) if args.home else None,
+    "include_traces": args.include_traces,
+    "max_bytes": args.max_bytes,
+  }
+  if args.preview:
+    result = preview_archive(**options)
+    print(f"preview: {len(result['files'])} files ({result['total_bytes']} bytes)")
+  else:
+    result = build_archive(out=args.out, **options)
+    print(f"wrote {result['archive']} ({len(result['files'])} files)")
   for name in result["files"]:
     print(f"  {name}")
   for item in result.get("skipped", []):
@@ -197,13 +228,20 @@ def _hook(args: argparse.Namespace) -> int:
 
   from gef_mcp.server.hooks import record
 
-  path = record(agent=args.agent, session_path=args.session_path)
+  path = record(
+    agent=args.agent,
+    session_path=args.session_path,
+    enabled=True if args.enable_history else None,
+  )
   print(f"hook link written: {Path(path)}")
   return 0
 
 
 def main(argv: list[str] | None = None) -> int:
   parser = build_parser()
+  if not argv:
+    parser.print_help()
+    return 0
   args = parser.parse_args(argv)
   if args.command == "doctor":
     return _doctor(args)
@@ -215,7 +253,10 @@ def main(argv: list[str] | None = None) -> int:
     return _logs(args)
   if args.command == "hook":
     return _hook(args)
-  return _serve(args)
+  if args.command == "stdio":
+    return _serve(args)
+  parser.print_help()
+  return 0
 
 
 if __name__ == "__main__":

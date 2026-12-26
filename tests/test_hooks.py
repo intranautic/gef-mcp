@@ -13,6 +13,11 @@ import pytest
 from gef_mcp.server import hooks
 
 
+@pytest.fixture(autouse=True)
+def enable_test_history(monkeypatch):
+  monkeypatch.setenv("GEF_MCP_TRACE", "1")
+
+
 def _raw_link(home: Path, name: str, body: str) -> Path:
   path = home / "hooks" / name
   path.parent.mkdir(parents=True, exist_ok=True)

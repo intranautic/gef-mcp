@@ -55,12 +55,19 @@ def _mtime(path: Path) -> datetime | None:
     return None
 
 
-def record(*, agent: str, session_path: str, home: Path | None = None) -> Path:
+def record(
+  *, agent: str, session_path: str, home: Path | None = None,
+  enabled: bool | None = None,
+) -> Path:
   """Write one hook link and return its path.
 
   The transcript does not have to exist yet - the agent host may create it
   after linking. Stale links are swept before the new one is written.
   """
+  from gef_mcp.server.trace import history_enabled
+
+  if not (history_enabled() if enabled is None else enabled):
+    raise RuntimeError("persistent history is disabled; set GEF_MCP_TRACE=1")
   tag = str(agent).lower()
   if not tag:
     raise ValueError("agent must be a non-empty [a-z0-9-] tag")

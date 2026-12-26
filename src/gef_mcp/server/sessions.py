@@ -63,6 +63,11 @@ class SessionManager:
     self._sessions: dict[str, Session] = {}
     self._current: str | None = None
 
+  @property
+  def home(self) -> Path | None:
+    """The managed data home, when this manager was given one."""
+    return self._home
+
   # -- creation ----------------------------------------------------------
 
   def create_owned(

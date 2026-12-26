@@ -84,3 +84,49 @@ def test_snapshot_survives_missing_gef_helpers():
   assert s["mode"] == "unknown"
   assert s["arch"] is None
   assert s["gef_path"] is None
+
+
+class BareGdb(FakeGdb):
+  """Nothing loaded, nothing run: gdb at its empty prompt."""
+
+  def selected_inferior(self):
+    raise RuntimeError("no inferior")
+
+  def inferiors(self):
+    return []
+
+
+class LoadedGdb(FakeGdb):
+  """A file is loaded but no inferior was ever run."""
+
+  def selected_inferior(self):
+    raise RuntimeError("no inferior")
+
+  def inferiors(self):
+    return []
+
+  def objfiles(self):
+    return [object(), object()]
+
+
+class PlainGef(FakeGef):
+  def is_remote_debug(self):
+    return False
+
+
+def test_snapshot_distinguishes_loaded_executable_from_running_target():
+  bare = snapshot(BareGdb(), PlainGef())
+  assert bare["executable_loaded"] is False
+  assert bare["target_present"] is False
+  assert bare["running"] is False
+
+  loaded = snapshot(LoadedGdb(), PlainGef())
+  assert loaded["executable_loaded"] is True
+  assert loaded["target_present"] is False
+  assert loaded["running"] is False
+
+
+def test_snapshot_executable_loaded_for_a_running_target():
+  s = snapshot(FakeGdb(), FakeGef())
+  assert s["executable_loaded"] is True
+  assert s["target_present"] is True

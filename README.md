@@ -27,17 +27,20 @@ venv next to `gef.py`. Your own GEF — `~/.gdbinit`, `~/.gef.rc`, `~/.gef/` and
 
 ### MCP client configuration
 
-There is one command, `gef-mcp`. With no arguments it serves over stdio (that is
-how MCP clients launch it); these subcommands manage the install around it:
+There is one command, `gef-mcp`. Running it without arguments shows help.
+Use `gef-mcp stdio` to serve over stdio; these subcommands manage the install:
 
 ```bash
-gef-mcp doctor                       # PASS/WARN/FAIL diagnostics for the whole install
+gef-mcp stdio                        # run the MCP server over stdio
+gef-mcp doctor                       # PASS/WARN/FAIL/UNKNOWN diagnostics for the whole install
+gef-mcp doctor --json                # schema-versioned diagnostic JSON
 gef-mcp install opencode             # register with OpenCode
 gef-mcp install claude-code codex    # ...or several clients at once
 gef-mcp install antigravity-cli cursor gemini-cli
 gef-mcp http                         # serve over Streamable HTTP (loopback + token)
-gef-mcp logs                         # export session traces to a support ZIP
-gef-mcp hook --agent claude --session-path T   # link an agent transcript for correlation
+gef-mcp logs --preview               # preview sanitized support-export contents
+gef-mcp logs --include-traces        # include sanitized current-format trace summaries
+gef-mcp hook --agent claude --session-path T   # requires GEF_MCP_TRACE=1
 ```
 
 Supported agents: `opencode`, `claude-code`, `codex`, `antigravity-cli` (alias
@@ -51,21 +54,32 @@ Use `--config PATH`, `--name`, `--interpreter`, `--capabilities CSV`, or
 `--no-verify` to override the defaults. The default grant is
 `read,process-control,mutate-target,fs-write` (see Safety).
 
-`gef-mcp doctor` checks (one PASS/WARN/FAIL line each): Python ≥3.14, the
+`gef-mcp doctor` checks Python ≥3.14, the
 official `mcp` SDK, `gdb`, the agent shim, the managed GEF instance, the
 capability grant, a live MCP handshake over stdio (`--quick` skips it), and
 whether each supported agent is detected and already has `gef-mcp` registered.
-It exits non-zero only on a core FAIL.
+Registration is verified from the named server entry and launch fields rather
+than a text search. `PASS` means verified, `WARN` is nonblocking, `FAIL` is a
+failed required check, `SKIP` is deliberately omitted, and `UNKNOWN` means
+doctor could not verify the evidence. Unverified required checks exit nonzero;
+optional client-configuration issues do not block unrelated checks. Use
+`--json` for schema-1 output containing an overall status and structured
+checks; configuration contents are never printed.
 
 ### Session traces and support archives
 
-Every tool call is appended to a JSONL trace under
-`${GEF_MCP_HOME}/sessions/<server-id>.jsonl` — `call_started`/`call_finished`
-paired by `call_id` with tool, truncated arguments, outcome
-(`ok`/`command-error`/`timeout`/`error`/`denied`) and duration; agent-session
-links recorded via `gef-mcp hook`. Raw output payloads and tokens are never
-written. `gef-mcp logs` bundles those traces plus doctor diagnostics into a
-schema-1 ZIP (`gef-mcp-logs.json` TOC with SHA-256 checksums). When an agent
+When explicitly enabled, selected tool calls are appended to a JSONL trace under
+`${GEF_MCP_HOME}/sessions/<generated-id>.jsonl` — `call_started`/`call_finished`
+with known tool labels, outcomes, durations, and coarse error categories.
+Arguments, raw errors, caller IDs, transcript paths, raw output, and tokens are
+never written. `gef-mcp logs` defaults to an allowlisted diagnostic summary in
+a schema-1 ZIP (`gef-mcp-logs.json` TOC with SHA-256 checksums). Raw debugger
+logs, lock files, transcript links, legacy traces, source paths, and arbitrary
+files are excluded. Use `--preview` to list logical members, sizes, and
+exclusions without writing; `--include-traces` explicitly adds sanitized
+summaries of recognized current-format records. Exports are limited to 10 MiB
+by default (`--max-bytes` changes the bound), are verified before atomic
+replacement, and leave an existing destination untouched on failure. When an agent
 host launches the server itself, forward the environment explicitly — hosts
 do not pass your shell env through (the SDK's own stdio client strips it
 too): `GEF_MCP_CAPABILITIES`, `GEF_MCP_HOME`, `GEF_MCP_ARTIFACTS`,
@@ -115,6 +129,18 @@ output carries a GDB/GEF error line comes back `ok: false` / `status:
 
 A hung command is cancelled automatically at its timeout, and `gef_interrupt` cancels
 whatever the session is doing — including while GDB's main thread is blocked.
+
+Persistent session history is disabled by default. To enable it, set
+`GEF_MCP_TRACE=1` in the MCP server entry's environment; `gef-mcp install`
+does not opt clients into history automatically. The `hook` command requires
+history to be enabled because it writes a short-lived transcript-path handoff.
+
+When enabled, history stores tool labels, known agent labels, outcomes,
+durations, and coarse error categories only. It does not store arguments,
+command output, raw errors, caller correlation IDs, transcript paths, or tokens.
+Recognized closed history is limited to seven days and 50 MiB; legacy files are
+never automatically removed. The `hook` command requires history to be enabled
+because it writes a short-lived transcript-path handoff.
 
 ### Known limitation
 

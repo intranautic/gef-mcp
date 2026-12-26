@@ -1,4 +1,4 @@
-from gef_mcp.server.output import cap, envelope, paginate, strip_ansi
+from gef_mcp.server.output import cap, collapse_progress, envelope, paginate, strip_ansi
 
 
 def test_cap_marks_truncation_and_strips_ansi():
@@ -41,3 +41,41 @@ def test_envelope_shape():
 
 def test_strip_ansi_is_shared_with_agent_semantics():
   assert strip_ansi("\x1b[1mbold\x1b[0m") == "bold"
+
+
+def test_progress_frames_collapse_to_the_final_frame():
+  text = "line1\r  0%| a\r 50%| b\r100%| c\nline2"
+  assert collapse_progress(text) == "100%| c\nline2"
+
+
+def test_progress_collapse_keeps_plain_lines_untouched():
+  assert collapse_progress("plain\nlines") == "plain\nlines"
+  assert collapse_progress("no carriage returns at all") == "no carriage returns at all"
+
+
+def test_progress_collapse_handles_tqdm_spam_and_trailing_reset():
+  tqdm = (
+    "\r  0%|          | 0/1 [00:00<?, ?it/s]"
+    "\r100%|██████████| 1/1 [00:00<00:00, 10.2it/s]\n"
+  )
+  assert collapse_progress(tqdm) == "100%|██████████| 1/1 [00:00<00:00, 10.2it/s]\n"
+  # a line that ends on a bare reset keeps the frame it overwrote
+  assert collapse_progress("working\r\nnext") == "working\nnext"
+
+
+def test_cap_collapses_progress_frames():
+  out = cap("kmod\r  0%| scanning\r100%| done\nmodule X", max_bytes=1000)
+  assert out["text"] == "100%| done\nmodule X"
+  assert out["truncated"] is False
+
+
+def test_normalize_ws_strips_trailing_whitespace_and_collapses_blank_runs():
+  from gef_mcp.server.output import normalize_ws
+
+  assert normalize_ws("keep  the  inner  spaces \n \n \nnext") == (
+    "keep  the  inner  spaces\n\nnext"
+  )
+  assert normalize_ws("plain\nlines\n") == "plain\nlines\n"
+def test_cap_normalizes_whitespace_and_ansi():
+  out = cap("a \x1b[1;33mb\x1b[0m \n\n\n\nc  \n", max_bytes=1000)
+  assert out["text"] == "a b\n\nc\n"

@@ -85,6 +85,8 @@ def snapshot(gdb_mod: Any, gef_mod: Any | None) -> dict:
   except Exception:
     inferiors = 0
 
+  objfiles = _call(gdb_mod, "objfiles", ()) or ()
+
   mode = _mode(gef_mod, pid)
   arch = _call(gef_mod, "get_arch") if gef_mod is not None else None
   if arch is not None:
@@ -92,6 +94,9 @@ def snapshot(gdb_mod: Any, gef_mod: Any | None) -> dict:
 
   kernel = bool(_call(gef_mod, "is_in_kernel", False)) if gef_mod is not None else False
   target_present = bool(pid) and mode != "none"
+  # A file can be loaded with no process behind it; report that distinctly
+  # so "loaded, not started" never reads as "no target at all".
+  executable_loaded = bool(objfiles) or bool(inferiors)
 
   return {
     "gdb_version": getattr(gdb_mod, "VERSION", None),
@@ -108,6 +113,7 @@ def snapshot(gdb_mod: Any, gef_mod: Any | None) -> dict:
     # fills `executing` in from the event stream.
     "running": target_present,
     "target_present": target_present,
+    "executable_loaded": executable_loaded,
     "executing": False,
     "kernel": kernel,
     "pid": pid,

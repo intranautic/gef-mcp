@@ -1,11 +1,52 @@
 import hashlib
+import json
 import os
+import zipfile
 from pathlib import Path
 
 import pytest
 
 from gef_mcp.server.sessions import SessionManager
 from gef_mcp.server.tools.meta import Tools
+
+
+def test_diagnostics_json_text_agree_and_support_export_is_sanitized(tmp_path, monkeypatch):
+  from gef_mcp.server import doctor
+  from gef_mcp.server.logs import build_archive, preview_archive
+  from gef_mcp.server.trace import Trace
+
+  home = tmp_path / "home"
+  monkeypatch.setenv("GEF_MCP_HOME", str(home))
+  trace = Trace(home=home, enabled=True)
+  trace.call_started("caller-private-id", "gef_run", "SYNTHETIC_ARGUMENT_SECRET")
+  trace.call_finished(
+    "caller-private-id", "error", 5, "SYNTHETIC_ERROR_SECRET /private/path"
+  )
+  trace.close()
+
+  checks, ok = doctor.run_doctor(quick=True, gef_home=home, home=tmp_path)
+  payload = json.loads(doctor.format_json(checks, ok))
+  assert payload["schema"] == 1
+  assert payload["status"] == ("OK" if ok else "FAIL")
+  assert payload["checks"] == [
+    {"label": c.label, "status": c.status, "detail": c.detail} for c in checks
+  ]
+
+  preview = preview_archive(home=home, include_traces=True)
+  assert "diagnostics.txt" in preview["files"]
+  assert any(name.startswith("sessions/") for name in preview["files"])
+  archive_path = tmp_path / "support.zip"
+  result = build_archive(archive_path, home=home, include_traces=True)
+  assert result["files"][1:] == preview["files"]
+  with zipfile.ZipFile(archive_path) as archive:
+    all_content = b"".join(archive.read(name) for name in archive.namelist())
+  for sentinel in (
+    b"SYNTHETIC_ARGUMENT_SECRET",
+    b"SYNTHETIC_ERROR_SECRET",
+    b"caller-private-id",
+    b"/private/path",
+  ):
+    assert sentinel not in all_content
 
 
 def digest(path: Path):
@@ -71,7 +112,7 @@ def test_owned_session_end_to_end_and_user_config_untouched():
     assert opened["data"]["kind"] == "owned"
 
     state = tools.session_state()
-    assert state["data"]["gdb_version"]
+    assert state["session"]["gdb_version"]
     assert state["session"]["mode"] in {"userspace", "none", "unknown"}
 
     # A command that needs no target is findable...

@@ -1,4 +1,4 @@
-from gef_mcp.server.catalog import Catalog
+from gef_mcp.server.catalog import Catalog, normalize_arch
 
 ENTRIES = [
   {
@@ -121,3 +121,67 @@ def test_empty_query_returns_nothing_and_limit_is_respected():
   cat = Catalog.from_entries(ENTRIES)
   assert cat.search("") == []
   assert len(cat.search("a", limit=1)) <= 1
+
+
+X86_ONLY_ENTRY = {
+  "name": "fsbase",
+  "aliases": [],
+  "category": "07-a. Kernel - x86",
+  "summary": "Read the fs base register.",
+  "doc": "Read the fs base register.",
+  "example": "",
+  "note": "",
+  "syntax": "usage: fsbase",
+  "schema": {"type": "object", "properties": {}},
+  "preconditions": {
+    "requires_running": False,
+    "requires_kernel": False,
+    "requires_arch_set": False,
+    "required_modes": [],
+    "excluded_modes": [],
+    "required_archs": ["x86_64"],
+    "excluded_archs": [],
+    "modules": [],
+    "timeout": None,
+  },
+}
+
+
+def test_normalize_arch_maps_gdb_names_to_gef_tokens():
+  assert normalize_arch("i386:x86-64") == "x86_64"
+  assert normalize_arch("x86-64") == "x86_64"
+  assert normalize_arch("i386") == "x86_32"
+  assert normalize_arch("aarch64") == "ARM64"
+
+
+def test_normalize_arch_passes_known_and_unknown_tokens_through():
+  assert normalize_arch("x86_64") == "x86_64"
+  assert normalize_arch("mips:isa64") == "mips:isa64"
+  assert normalize_arch(None) is None
+
+
+def test_gdb_kernel_arch_string_satisfies_a_required_arch():
+  cat = Catalog.from_entries([X86_ONLY_ENTRY])
+  kernel_state = {
+    "running": True,
+    "mode": "qemu-system",
+    "arch": "i386:x86-64",
+    "kernel": True,
+  }
+  assert "fsbase" in [e.name for e in cat.search("fsbase", state=kernel_state)]
+  grouped = cat.search_grouped("fsbase", state=kernel_state)
+  assert grouped["unavailable"] == []
+
+
+def test_gdb_kernel_arch_string_is_respected_for_excluded_archs():
+  entry = dict(X86_ONLY_ENTRY)
+  entry["preconditions"] = {
+    **X86_ONLY_ENTRY["preconditions"],
+    "required_archs": [],
+    "excluded_archs": ["x86_32"],
+  }
+  cat = Catalog.from_entries([entry])
+  state = {"running": True, "mode": "qemu-system", "arch": "i386", "kernel": True}
+  grouped = cat.search_grouped("fsbase", state=state)
+  assert [e.name for e, _ in grouped["unavailable"]] == ["fsbase"]
+  assert grouped["available"] == []

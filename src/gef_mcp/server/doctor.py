@@ -11,10 +11,12 @@ from __future__ import annotations
 
 import argparse
 import importlib.metadata
+import json
 import os
 import shutil
 import subprocess
 import sys
+import tomllib
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -26,7 +28,7 @@ _KNOWN_CAPABILITIES = frozenset(
 @dataclass(frozen=True)
 class Check:
   label: str
-  status: str  # PASS | WARN | FAIL | SKIP
+  status: str  # PASS | WARN | FAIL | SKIP | UNKNOWN
   detail: str
 
 
@@ -62,9 +64,13 @@ def _check_gdb() -> Check:
     return Check("gdb", "FAIL", "gdb not found on PATH")
   try:
     proc = subprocess.run(
-      [gdb, "--version"], capture_output=True, text=True, timeout=10
+      [gdb, "--version"], capture_output=True, text=True, timeout=10, check=False
     )
     first = (proc.stdout or proc.stderr).strip().splitlines()
+    if proc.returncode != 0:
+      return Check("gdb", "FAIL", f"gdb --version exited {proc.returncode} ({gdb})")
+    if not first or "gdb" not in first[0].lower():
+      return Check("gdb", "UNKNOWN", f"unrecognized gdb --version output ({gdb})")
     detail = first[0] if first else f"at {gdb}"
     return Check("gdb", "PASS", f"{detail} ({gdb})")
   except Exception as exc:
@@ -128,19 +134,88 @@ def _check_handshake(quick: bool, timeout: float) -> Check:
   )
 
 
+def _registration_entry(spec, path: Path) -> tuple[str, str]:
+  """Return registered, disabled, absent, or unknown from a client config."""
+  try:
+    text = path.read_text(encoding="utf-8")
+    is_jsonc = path.suffix.lower() == ".jsonc"
+    if is_jsonc:
+      # Parse the JSON subset for structure, but do not claim registration
+      # until a real JSONC parser can validate client-specific syntax.
+      try:
+        data = json.loads(text)
+      except json.JSONDecodeError:
+        return "unknown", "JSONC syntax cannot be validated"
+    elif path.suffix == ".toml":
+      data = tomllib.loads(text)
+    else:
+      data = json.loads(text)
+  except (OSError, UnicodeError, json.JSONDecodeError, tomllib.TOMLDecodeError) as exc:
+    return "unknown", f"cannot read or parse configuration ({type(exc).__name__})"
+
+  if spec.kind == "opencode":
+    servers = data.get("mcp", {}).get("servers") if isinstance(data, dict) else None
+  elif spec.kind == "codex":
+    servers = data.get("mcp_servers") if isinstance(data, dict) else None
+  elif spec.kind in {"mcpjson", "claude"}:
+    servers = data.get("mcpServers") if isinstance(data, dict) else None
+  else:
+    servers = None
+  if not isinstance(servers, dict):
+    if spec.kind not in {"opencode", "codex", "mcpjson", "claude"}:
+      return "unknown", "unsupported client configuration type"
+    return "absent", "configuration has no MCP server map"
+  entry = servers.get("gef-mcp")
+  if entry is None:
+    return "absent", "gef-mcp entry is absent"
+  if not isinstance(entry, dict):
+    return "unknown", "gef-mcp entry has an unsupported shape"
+  if is_jsonc:
+    return "unknown", "JSONC registration detected but not validated"
+  command = entry.get("command")
+  if spec.kind == "opencode" and isinstance(command, list):
+    if not command or not all(isinstance(item, str) for item in command):
+      return "unknown", "gef-mcp entry has invalid command"
+    launch_text = " ".join(command)
+    if "gef-mcp" not in launch_text:
+      return "unknown", "gef-mcp entry does not launch gef-mcp"
+    return "registered", "valid gef-mcp launch entry"
+  if entry.get("disabled") is True or entry.get("enabled") is False:
+    return "disabled", "gef-mcp entry is disabled"
+
+  args = entry.get("args")
+  if not isinstance(command, str) or not command.strip():
+    return "unknown", "gef-mcp entry has no valid command"
+  if args is not None and not (
+    isinstance(args, list) and all(isinstance(item, str) for item in args)
+  ):
+    return "unknown", "gef-mcp entry has invalid arguments"
+  if "gef-mcp" not in command and not any("gef-mcp" in item for item in (args or [])):
+    return "unknown", "gef-mcp entry does not launch gef-mcp"
+  return "registered", "valid gef-mcp launch entry"
+
+
 def _agent_installed(spec, home: Path) -> Check:
   from gef_mcp.server import install
 
   label = f"agent:{spec.name}"
   binary = next((b for b in spec.native_binaries if shutil.which(b)), None)
   present = [p for p in install.all_candidates(spec, home=home) if p.exists()]
+  unknown = None
   for path in present:
-    try:
-      text = path.read_text(errors="ignore")
-    except OSError:
-      continue
-    if '"gef-mcp"' in text or "[mcp_servers.gef-mcp]" in text:
+    state, detail = _registration_entry(spec, path)
+    if state == "registered":
       return Check(label, "PASS", f"gef-mcp registered in {path}")
+    if path.suffix.lower() == ".jsonc" and state in {"unknown", "absent"} or (
+      unknown is None and state != "registered"
+    ):
+      unknown = (path, state, detail)
+  if unknown is not None and unknown[0].suffix.lower() == ".jsonc":
+    return Check(label, "UNKNOWN", f"cannot verify {unknown[0]}: JSONC syntax is unsupported")
+  if unknown is not None and unknown[1] == "disabled":
+    return Check(label, "WARN", f"gef-mcp disabled in {unknown[0]}")
+  if unknown is not None and unknown[1] == "unknown":
+    return Check(label, "UNKNOWN", f"cannot verify {unknown[0]}: {unknown[2]}")
   if binary or present:
     where = binary or str(present[0])
     return Check(label, "WARN", f"detected ({where}) but gef-mcp is not registered")
@@ -154,7 +229,7 @@ def run_doctor(
   gef_home: Path | None = None,
   home: Path | None = None,
 ) -> tuple[list[Check], bool]:
-  """Run every diagnostic check; returns (checks, ok) with ok = no FAIL."""
+  """Run diagnostics; required FAIL/UNKNOWN results make overall status fail."""
   from gef_mcp.server import install
 
   home = home or Path.home()
@@ -169,12 +244,39 @@ def run_doctor(
   ]
   for spec in install.AGENTS.values():
     checks.append(_agent_installed(spec, home))
-  ok = all(check.status != "FAIL" for check in checks)
+  required = {
+    "python",
+    "mcp-sdk",
+    "gdb",
+    "agent-shim",
+    "capabilities",
+    "server-handshake",
+  }
+  ok = all(
+    check.status not in {"FAIL", "UNKNOWN"}
+    for check in checks
+    if check.label in required
+  )
   return checks, ok
 
 
 def format_checks(checks: list[Check]) -> str:
   return "\n".join(f"{c.status:4} {c.label}: {c.detail}" for c in checks)
+
+
+def format_json(checks: list[Check], ok: bool) -> str:
+  return json.dumps(
+    {
+      "schema": 1,
+      "status": "OK" if ok else "FAIL",
+      "checks": [
+        {"label": check.label, "status": check.status, "detail": check.detail}
+        for check in checks
+      ],
+    },
+    indent=2,
+    sort_keys=True,
+  )
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -187,10 +289,16 @@ def main(argv: list[str] | None = None) -> int:
   parser.add_argument(
     "--timeout", type=float, default=30.0, help="handshake timeout in seconds"
   )
+  parser.add_argument(
+    "--json", action="store_true", help="print schema-versioned JSON diagnostics"
+  )
   args = parser.parse_args(argv)
   checks, ok = run_doctor(quick=args.quick, timeout=args.timeout)
-  print(format_checks(checks))
-  print(f"doctor: {'OK' if ok else 'FAIL'}")
+  if args.json:
+    print(format_json(checks, ok))
+  else:
+    print(format_checks(checks))
+    print(f"doctor: {'OK' if ok else 'FAIL'}")
   return 0 if ok else 1
 
 

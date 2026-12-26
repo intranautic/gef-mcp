@@ -1,25 +1,25 @@
-"""Support-ZIP export: session traces, diagnostics and session state.
-
-Standard library only, plus the doctor for the diagnostics member. The
-archive is a schema-1 ZIP: a ``gef-mcp-logs.json`` table of contents with
-sha256 checksums, then the collected files under stable names. Tokens never
-enter the archive: ``agent.token``/``*.token`` files are excluded outright and
-any candidate whose content contains a bridge token value is dropped and
-reported. Artifacts dumps are never traversed.
-"""
+"""Previewable, sanitized support-ZIP exports."""
 
 from __future__ import annotations
 
 import hashlib
 import json
 import os
+import tempfile
 import zipfile
-from datetime import datetime, timezone
-from pathlib import Path
+from datetime import UTC, datetime
+from pathlib import Path, PurePosixPath
 
 from gef_mcp.server import doctor
 
 TOC_NAME = "gef-mcp-logs.json"
+DEFAULT_MAX_BYTES = 10 * 1024 * 1024
+_TRACE_TOOLS = {
+  "gdb_run", "gef_run", "gef_session_open", "gef_session_attach",
+  "gef_session_close", "gef_session_list", "gef_session_state",
+  "gef_search_commands", "gef_command_detail", "gef_interrupt",
+}
+_TRACE_OUTCOMES = {"ok", "command-error", "timeout", "error", "denied", "allowed"}
 
 
 def default_home() -> Path:
@@ -27,162 +27,247 @@ def default_home() -> Path:
   return Path(env) if env else Path.home() / ".local" / "share" / "gef-mcp"
 
 
-def build_archive(out: Path, home: Path | None = None) -> dict:
-  """Collect traces, diagnostics and session state into a ZIP at ``out``.
+def _diagnostics(home: Path) -> bytes:
+  try:
+    checks, ok = doctor.run_doctor(quick=True, gef_home=home)
+    safe = [
+      {
+        "label": check.label,
+        "status": check.status,
+        "detail": _safe_detail(check.label, check.status, check.detail),
+      }
+      for check in checks
+    ]
+    return json.dumps(
+      {"schema": 1, "status": "OK" if ok else "FAIL", "checks": safe},
+      indent=2,
+      sort_keys=True,
+    ).encode("utf-8")
+  except (OSError, ValueError, TypeError):
+    # Avoid serializing exception text because it may contain local paths.
+    return b'{"schema":1,"status":"UNKNOWN","checks":[]}\n'
 
-  Returns ``{"archive", "files", "skipped"}`` where ``files`` lists the member
-  names in the archive and ``skipped`` reports excluded candidates with a
-  reason.
-  """
-  home = Path(home) if home is not None else default_home()
-  out = Path(out)
-  tokens = _token_values(home)
 
-  members: list[tuple[str, bytes, str]] = []  # (member name, bytes, source path)
+def _safe_detail(label: str, status: str, detail: str) -> str:
+  if label == "managed-gef":
+    return "managed GEF provisioned" if status == "PASS" else "managed GEF not provisioned"
+  if label == "agent-shim":
+    return "agent shim available" if status == "PASS" else "agent shim unavailable"
+  if label.startswith("agent:"):
+    return status.lower().replace("-", " ")
+  if label == "gdb":
+    return "GDB version check passed" if status == "PASS" else "GDB version check failed"
+  if label == "server-handshake":
+    return "MCP handshake completed" if status == "PASS" else "MCP handshake not verified"
+  if label == "capabilities":
+    return "capability configuration valid" if status == "PASS" else "capability configuration invalid"
+  if label == "python":
+    return detail.split(" (")[0]
+  if label == "mcp-sdk":
+    return "official MCP SDK available" if status == "PASS" else "official MCP SDK unavailable"
+  return status.lower()
+
+
+def _trace_summary(path: Path) -> tuple[bytes | None, str | None]:
+  """Summarize only allowlisted current-format fields from a closed trace."""
+  try:
+    from gef_mcp.server.trace import is_active_trace
+
+    if path.is_symlink() or not path.is_file():
+      return None, "not a regular trace file"
+    if is_active_trace(path):
+      return None, "active trace files are not included"
+    records = []
+    pending_calls: set[str] = set()
+    with path.open(encoding="utf-8") as handle:
+      for line in handle:
+        item = json.loads(line)
+        if not isinstance(item, dict) or item.get("v") != 1:
+          return None, "legacy or malformed trace"
+        event = item.get("event")
+        if event == "call_started" and item.get("tool") in _TRACE_TOOLS:
+          if not isinstance(item.get("call_id"), str):
+            return None, "trace has no valid call correlation id"
+          records.append({"event": "call_started", "tool": item["tool"]})
+          pending_calls.add(item["call_id"])
+        elif event == "call_finished" and item.get("outcome") in _TRACE_OUTCOMES:
+          call_id = item.get("call_id")
+          if not isinstance(call_id, str) or call_id not in pending_calls:
+            return None, "trace has an unmatched call completion"
+          duration = item.get("duration_ms")
+          if not isinstance(duration, int):
+            duration = 0
+          records.append(
+            {
+              "event": "call_finished",
+              "outcome": item["outcome"],
+              "duration_ms": max(0, min(duration, 86_400_000)),
+              "error_category": item.get("error_category")
+              if item.get("error_category")
+              in {"timeout", "connection", "permission", "invalid-input", "other"}
+              else None,
+            }
+          )
+          pending_calls.remove(call_id)
+        elif event == "agent_session":
+          agent = item.get("agent")
+          if isinstance(agent, str) and agent in {
+            "opencode", "claude-code", "codex", "antigravity-cli",
+            "cursor", "gemini-cli", "claude",
+          }:
+            records.append({"event": event, "agent": agent})
+        else:
+          # Unrecognized event fields are not evidence of a current-format trace.
+          return None, "legacy or unsupported trace record"
+    if pending_calls:
+      return None, "trace has incomplete calls and may still be active"
+    return (
+      json.dumps({"schema": 1, "records": records}, separators=(",", ":")).encode(),
+      None,
+    )
+  except (OSError, UnicodeError, ValueError):
+    return None, "unreadable or malformed trace"
+
+
+def _collect(home: Path, include_traces: bool) -> tuple[list[tuple[str, bytes]], list[str]]:
+  members = [("diagnostics.txt", _diagnostics(home))]
   skipped: list[str] = []
-  taken: set[str] = set()
+  if include_traces:
+    directory = home / "sessions"
+    try:
+      paths = sorted(directory.iterdir())
+    except FileNotFoundError:
+      paths = []
+    except OSError:
+      paths = []
+      skipped.append("sessions/: unavailable")
+    for path in paths:
+      if path.suffix != ".jsonl":
+        continue
+      data, reason = _trace_summary(path)
+      if data is None:
+        skipped.append(f"sessions/{path.name}: {reason}")
+      else:
+        members.append((f"sessions/{path.stem}.json", data))
+  else:
+    try:
+      skipped.extend(
+        f"sessions/{path.name}: traces excluded unless --include-traces is selected"
+        for path in sorted((home / "sessions").glob("*.jsonl"))
+      )
+    except OSError:
+      skipped.append("sessions/: unavailable")
+  for relpath in ("gef/gef.lock",):
+    if (home / relpath).exists():
+      skipped.append(f"{relpath}: excluded from sanitized support export")
+  try:
+    if any((home / "tmp").glob("*/gdb.log")):
+      skipped.append("tmp/*/gdb.log: excluded from sanitized support export")
+  except OSError:
+    skipped.append("tmp/: unavailable")
+  return members, skipped
 
-  for path in sorted((home / "sessions").glob("*.jsonl")):
-    if not path.is_file():
-      continue
-    data, reason = _trace_member(path, tokens)
-    if data is None:
-      skipped.append(f"{path}: {reason}")
-      continue
-    members.append((_unique_name(f"sessions/{path.name}", taken), data, str(path)))
 
-  members.append(
-    (_unique_name("diagnostics.txt", taken), _diagnostics(home, tokens), "doctor")
-  )
+def preview_archive(
+  home: Path | None = None,
+  *,
+  include_traces: bool = False,
+  max_bytes: int = DEFAULT_MAX_BYTES,
+) -> dict:
+  """Return exactly the logical members and sizes the exporter would select."""
+  resolved = Path(home) if home is not None else default_home()
+  members, skipped = _collect(resolved, include_traces)
+  files = [{"name": name, "bytes": len(data)} for name, data in members]
+  total = sum(item["bytes"] for item in files)
+  if total > max_bytes:
+    skipped.append(f"export exceeds size limit ({total} > {max_bytes} bytes)")
+  return {
+    "files": [item["name"] for item in files],
+    "members": files,
+    "total_bytes": total,
+    "max_bytes": max_bytes,
+    "skipped": skipped,
+  }
 
-  lock = home / "gef" / "gef.lock"
-  if lock.is_file():
-    data = _read_clean(lock, tokens, skipped)
-    if data is not None:
-      members.append((_unique_name("gef.lock", taken), data, str(lock)))
 
-  for path in sorted((home / "tmp").glob("*/gdb.log")):
-    if not path.is_file():
-      continue
-    data = _read_clean(path, tokens, skipped)
-    if data is not None:
-      name = _unique_name(f"logs/{path.parent.name}-gdb.log", taken)
-      members.append((name, data, str(path)))
+def _validate_member_name(name: str) -> None:
+  path = PurePosixPath(name)
+  if (
+    path.is_absolute()
+    or not name
+    or "\\" in name
+    or any(part in {"", ".", ".."} for part in name.split("/"))
+  ):
+    raise ValueError(f"unsafe archive member name: {name!r}")
 
+
+def _verify_archive(path: Path, expected: dict[str, bytes]) -> None:
+  with zipfile.ZipFile(path, "r") as archive:
+    names = archive.namelist()
+    if len(names) != len(set(names)) or TOC_NAME not in names:
+      raise ValueError("archive contains duplicate members or missing manifest")
+    for name in names:
+      _validate_member_name(name)
+    toc = json.loads(archive.read(TOC_NAME))
+    if toc.get("schema") != 1:
+      raise ValueError("unsupported archive manifest")
+    entries = toc.get("files")
+    if not isinstance(entries, list):
+      raise TypeError("invalid archive manifest")
+    expected_names = set(expected)
+    if {entry.get("name") for entry in entries if isinstance(entry, dict)} != expected_names:
+      raise ValueError("archive manifest member list mismatch")
+    for entry in entries:
+      data = archive.read(entry["name"])
+      if len(data) != entry["bytes"] or hashlib.sha256(data).hexdigest() != entry["sha256"]:
+        raise ValueError(f"archive verification failed for {entry['name']}")
+
+
+def build_archive(
+  out: Path,
+  home: Path | None = None,
+  *,
+  include_traces: bool = False,
+  max_bytes: int = DEFAULT_MAX_BYTES,
+) -> dict:
+  """Build and verify a bounded sanitized archive before atomically replacing out."""
+  resolved = Path(home) if home is not None else default_home()
+  out = Path(out)
+  members, skipped = _collect(resolved, include_traces)
+  for name, _data in members:
+    _validate_member_name(name)
+  total = sum(len(data) for _name, data in members)
+  if total > max_bytes:
+    raise ValueError(f"export exceeds size limit ({total} > {max_bytes} bytes)")
+  expected = dict(members)
   toc = {
     "schema": 1,
-    "created": datetime.now(timezone.utc).isoformat(),
+    "created": datetime.now(UTC).isoformat(),
     "files": [
       {
         "name": name,
         "sha256": hashlib.sha256(data).hexdigest(),
         "bytes": len(data),
-        "source": source,
       }
-      for name, data, source in members
+      for name, data in members
     ],
   }
-
   out.parent.mkdir(parents=True, exist_ok=True)
-  tmp = out.with_name(f"{out.name}.tmp-{os.getpid()}")
+  fd, tmp_name = tempfile.mkstemp(prefix=f".{out.name}.", suffix=".tmp", dir=out.parent)
+  os.close(fd)
+  tmp = Path(tmp_name)
   try:
-    with zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as zf:
-      zf.writestr(TOC_NAME, json.dumps(toc, indent=2) + "\n")
-      for name, data, _source in members:
-        zf.writestr(name, data)
+    with zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as archive:
+      archive.writestr(TOC_NAME, json.dumps(toc, indent=2) + "\n")
+      for name, data in members:
+        _validate_member_name(name)
+        archive.writestr(name, data)
+    _verify_archive(tmp, expected)
     os.replace(tmp, out)
   finally:
-    if tmp.exists():
-      tmp.unlink(missing_ok=True)
+    tmp.unlink(missing_ok=True)
   return {
     "archive": str(out),
-    "files": [TOC_NAME] + [name for name, _data, _source in members],
+    "files": [TOC_NAME] + [name for name, _data in members],
     "skipped": skipped,
   }
-
-
-def _trace_member(path: Path, tokens: list[str]) -> tuple[bytes | None, str]:
-  """Read a trace file; ``(None, reason)`` when it must not be archived."""
-  try:
-    data = path.read_bytes()
-  except OSError as exc:
-    return None, f"unreadable ({exc})"
-  text = data.decode("utf-8", errors="replace")
-  if not any(_json_event(line) == "call_started" for line in text.splitlines()):
-    return None, "lifecycle-only trace (no call_started)"
-  if _contains_token(text, tokens):
-    return None, "contains a bridge token"
-  return data, ""
-
-
-def _json_event(line: str) -> str | None:
-  try:
-    entry = json.loads(line)
-  except ValueError:
-    return None
-  value = entry.get("event") if isinstance(entry, dict) else None
-  return value if isinstance(value, str) else None
-
-
-def _diagnostics(home: Path, tokens: list[str]) -> bytes:
-  try:
-    checks, _ok = doctor.run_doctor(quick=True, gef_home=home)
-    text = doctor.format_checks(checks) + "\n"
-  except Exception as exc:  # a failing doctor must never block the export
-    text = f"doctor failed: {exc}\n"
-  for token in tokens:
-    text = text.replace(token, "[redacted]")
-  return text.encode("utf-8")
-
-
-def _read_clean(path: Path, tokens: list[str], skipped: list[str]) -> bytes | None:
-  """Read a candidate file, or report it in ``skipped`` if it carries a token."""
-  try:
-    data = path.read_bytes()
-  except OSError as exc:
-    skipped.append(f"{path}: unreadable ({exc})")
-    return None
-  if _contains_token(data.decode("utf-8", errors="replace"), tokens):
-    skipped.append(f"{path}: contains a bridge token")
-    return None
-  return data
-
-
-def _token_values(home: Path) -> list[str]:
-  """Every bridge token value on disk under ``home`` (bounded glob depth)."""
-  values = []
-  tmp = home / "tmp"
-  candidates = []
-  try:
-    candidates = list(home.glob("*.token"))
-    if tmp.is_dir():
-      candidates += list(tmp.glob("*.token")) + list(tmp.glob("*/*.token"))
-  except OSError:
-    candidates = []
-  for path in candidates:
-    try:
-      value = path.read_text(encoding="utf-8").strip()
-    except OSError, ValueError:
-      continue
-    if value:
-      values.append(value)
-  return values
-
-
-def _contains_token(text: str, tokens: list[str]) -> bool:
-  return any(token in text for token in tokens)
-
-
-def _unique_name(name: str, taken: set[str]) -> str:
-  """First free member name; collisions get a numbered suffix before the suffix."""
-  if name not in taken:
-    taken.add(name)
-    return name
-  stem, _, suffix = name.rpartition(".")
-  base = f"{stem}-" if stem else f"{name}-"
-  extension = f".{suffix}" if stem else ""
-  counter = 2
-  while (candidate := f"{base}{counter}{extension}") in taken:
-    counter += 1
-  taken.add(candidate)
-  return candidate

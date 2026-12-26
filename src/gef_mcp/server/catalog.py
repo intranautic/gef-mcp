@@ -14,6 +14,27 @@ from gef_mcp.server import policy
 
 _TOKEN = re.compile(r"[a-z0-9_]+")
 
+# GDB reports target arch names of its own choosing — qemu-system x86_64 says
+# "i386:x86-64" — while catalog preconditions use GEF's arch tokens ("x86_64").
+# This is the ONE place arch strings are normalized: comparisons against
+# required_archs / excluded_archs go through normalize_arch, so kernel
+# sessions are not falsely denied; unknown strings pass through unchanged and
+# state keeps the raw gdb string untouched (normalization lives here, not in
+# the agent's snapshot, so stale shims benefit too).
+_ARCH_ALIASES = {
+  "i386:x86-64": "x86_64",
+  "x86-64": "x86_64",
+  "i386": "x86_32",
+  "aarch64": "ARM64",
+}
+
+
+def normalize_arch(arch: Any) -> Any:
+  """Map a GDB arch string onto the GEF token used in preconditions."""
+  if arch is None:
+    return None
+  return _ARCH_ALIASES.get(arch, arch)
+
 
 @dataclass(frozen=True)
 class CatalogEntry:
@@ -114,9 +135,9 @@ def _blocker(entry: CatalogEntry, state: dict) -> str | None:
   if pre.get("requires_arch_set") and state.get("arch") is None:
     return "requires a target architecture (load a program first)"
   required_archs = pre.get("required_archs") or []
-  if required_archs and state.get("arch") not in required_archs:
+  if required_archs and normalize_arch(state.get("arch")) not in required_archs:
     return f"requires arch {' or '.join(required_archs)} (current: {state.get('arch')})"
-  if state.get("arch") in (pre.get("excluded_archs") or []):
+  if normalize_arch(state.get("arch")) in (pre.get("excluded_archs") or []):
     return f"not available for arch {state.get('arch')}"
   if pre.get("requires_running") and present is False:
     return "requires a running target (run/continue to a stop first)"
@@ -126,6 +147,47 @@ def _blocker(entry: CatalogEntry, state: dict) -> str | None:
 def _applicable(entry: CatalogEntry, state: dict) -> bool:
   """Would this command even run in the session's current state?"""
   return _blocker(entry, state) is None
+
+
+def blocker_reason(entry: CatalogEntry, state: dict) -> str | None:
+  """Public view of :func:`_blocker` for the tool layer."""
+  return _blocker(entry, state)
+
+
+def next_state_change(entry: CatalogEntry, state: dict) -> str | None:
+  """Canonical action that would unblock ``entry``, or None.
+
+  Mirrors :func:`_blocker` branch for branch so every prose reason has a
+  machine-usable counterpart; keep the two in sync when preconditions grow.
+  """
+  pre = entry.preconditions or {}
+  present = state.get("target_present", state.get("running"))
+  required_modes = pre.get("required_modes") or []
+  if required_modes and state.get("mode") not in required_modes:
+    return (
+      f"open a session in {' or '.join(required_modes)} mode "
+      f"(current mode: {state.get('mode')})"
+    )
+  if state.get("mode") in (pre.get("excluded_modes") or []):
+    return f"reopen the session outside {state.get('mode')} mode, then retry"
+  if pre.get("requires_kernel") and state.get("kernel") is not True:
+    return "start a kernel session (QEMU gdbstub or KGDB), then retry"
+  if pre.get("requires_arch_set") and state.get("arch") is None:
+    return "load a program to set the architecture, then retry"
+  required_archs = pre.get("required_archs") or []
+  if required_archs and normalize_arch(state.get("arch")) not in required_archs:
+    return (
+      f"load a {' or '.join(required_archs)} target "
+      f"(current arch: {state.get('arch')})"
+    )
+  if normalize_arch(state.get("arch")) in (pre.get("excluded_archs") or []):
+    return (
+      "load a target with a supported architecture "
+      f"(current arch: {state.get('arch')})"
+    )
+  if pre.get("requires_running") and present is False:
+    return "run the target to a stop (starti/run/continue) then retry"
+  return None
 
 
 class Catalog:

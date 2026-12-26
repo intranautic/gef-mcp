@@ -1,4 +1,11 @@
-from gef_mcp.server.sessions import SessionManager
+import importlib.metadata
+import json
+import threading
+
+from gef_mcp.server import provision
+from gef_mcp.server.client import AgentError
+from gef_mcp.server.provision import ProvisionError
+from gef_mcp.server.sessions import SessionError, SessionManager
 from gef_mcp.server.tools.meta import Tools
 from tests.fake_agent import FakeAgent
 
@@ -50,11 +57,15 @@ ENTRIES = [
 ]
 
 
-def make_tools(responses=None, capabilities=frozenset({"read"})):
+def make_tools(
+  responses=None, capabilities=frozenset({"read"}), state=None, entries=None
+):
   agent = FakeAgent(
     responses=responses or {},
-    entries=ENTRIES,
-    state={
+    entries=ENTRIES if entries is None else entries,
+    state=state
+    if state is not None
+    else {
       "gdb_version": "17.1",
       "mode": "userspace",
       "arch": "x86_64",
@@ -71,17 +82,20 @@ def make_tools(responses=None, capabilities=frozenset({"read"})):
 def test_session_state_envelope():
   tools, agent, session = make_tools()
   env = tools.session_state()
-  assert env["data"]["gdb_version"] == "17.1"
+  assert env["data"] == {"session": session.id, "kind": "remote"}
+  assert env["session"]["gdb_version"] == "17.1"
   assert env["session"]["mode"] == "userspace"
   assert env["hints"] == []
   agent.stop()
 
 
-def test_search_commands_returns_ranked_entries_with_schema():
+def test_search_commands_returns_ranked_entries_without_schema():
   tools, agent, session = make_tools()
   env = tools.search_commands("heap chunks")
   assert env["data"]["results"][0]["name"] == "heap chunks"
-  assert "schema" in env["data"]["results"][0]
+  # schema moved to command_detail; search results stay discovery-sized
+  assert "schema" not in env["data"]["results"][0]
+  assert "schema" in tools.command_detail("heap chunks")["data"]
   agent.stop()
 
 
@@ -89,7 +103,7 @@ def test_command_detail_resolves_alias_and_reports_unknown():
   tools, agent, session = make_tools()
   assert tools.command_detail("chunks")["data"]["name"] == "heap chunks"
   unknown = tools.command_detail("nope")
-  assert unknown["data"]["error"] == "unknown command"
+  assert unknown["data"]["error"]["code"] == "unknown-command"
   agent.stop()
 
 
@@ -124,6 +138,16 @@ def test_oversized_output_is_capped_and_flagged():
   env = tools.gef_run("heap chunks")
   assert env["truncated"] is True
   assert env["data"]["bytes"] == 200_000
+  agent.stop()
+
+
+def test_gef_run_output_hides_progress_bar_frames():
+  spam = "kmod\r  0%| scanning\r100%| done\nmodule X at 0xffffffff93400000\n"
+  tools, agent, _session = make_tools(
+    responses={"command": {"ok": True, "output": spam, "error": None}}
+  )
+  env = tools.gef_run("heap chunks")
+  assert env["data"]["output"] == "100%| done\nmodule X at 0xffffffff93400000\n"
   agent.stop()
 
 
@@ -387,3 +411,296 @@ def test_build_server_registers_the_tools():
     assert "gef_search_commands" in INSTRUCTIONS
   finally:
     agent.stop()
+
+
+_STOPPED_STATE = {
+  "gdb_version": "17.1",
+  "mode": "userspace",
+  "arch": "x86_64",
+  "running": False,
+  "kernel": False,
+}
+
+
+def test_session_open_reports_structured_error_instead_of_raising():
+  mgr = SessionManager(agent_path=None)
+  tools = Tools(mgr)
+  env = tools.session_open(program="/bin/true")
+  assert env["data"]["error"]["code"] == "session-start-failed"
+  assert "gdb" in env["data"]["error"]["message"]
+  assert env["hints"]
+  assert mgr.sessions() == []
+
+
+def test_session_open_reports_provision_failure():
+  class FailingManager:
+    def create_owned(self, program=None, args=None):
+      raise ProvisionError(
+        "git clone failed: fatal: could not read from /srv/private/gef.git"
+      )
+
+  env = Tools(FailingManager()).session_open()
+  assert env["data"]["error"]["code"] == "provision-failed"
+  message = env["data"]["error"]["message"]
+  assert "/srv/private" not in message
+  assert "ProvisionError" in message
+  assert env["hints"]
+
+
+def test_session_open_error_never_echoes_paths():
+  class LeakyManager:
+    def create_owned(self, program=None, args=None):
+      raise SessionError(
+        "could not start gdb: [Errno 2] No such file or directory: "
+        "'/home/secret/.local/share/gef/s1/gdb'"
+      )
+
+  env = Tools(LeakyManager()).session_open(program="/bin/true")
+  message = env["data"]["error"]["message"]
+  assert "/home/secret" not in message
+  assert "SessionError" in message
+  assert "could not start gdb" in message
+
+
+def test_session_attach_reports_structured_error_instead_of_raising():
+  tools = Tools(SessionManager(agent_path=None))
+  env = tools.session_attach("/tmp/definitely-not-here.sock", "tok")
+  assert env["data"]["error"]["code"] == "attach-failed"
+  message = env["data"]["error"]["message"]
+  assert "/tmp/definitely-not-here.sock" not in message
+  assert env["hints"]
+
+
+def test_session_attach_agent_error_is_structured_and_scrubbed():
+  class RejectingManager:
+    def attach_remote(self, socket_path, token):
+      raise AgentError(
+        "handshake", "token rejected; token=secret123 path=/home/priv/s.sock"
+      )
+
+  env = Tools(RejectingManager()).session_attach("/tmp/x.sock", "tok")
+  assert env["data"]["error"]["code"] == "attach-failed"
+  message = env["data"]["error"]["message"]
+  assert "/home/priv" not in message
+  assert "secret123" not in message
+
+
+def test_search_commands_add_next_state_change_to_unavailable():
+  tools, agent, _session = make_tools(state=_STOPPED_STATE)
+  env = tools.search_commands("heap chunks")
+  unavailable = {u["name"]: u for u in env["data"]["unavailable"]}
+  assert unavailable["heap chunks"]["unavailable_reason"] == (
+    "requires a running target (run/continue to a stop first)"
+  )
+  assert unavailable["heap chunks"]["next_state_change"] == (
+    "run the target to a stop (starti/run/continue) then retry"
+  )
+  assert all("next_state_change" not in r for r in env["data"]["results"])
+  agent.stop()
+
+
+def test_next_state_change_names_the_required_mode():
+  kernel_entry = {
+    "name": "kwalk rbtree",
+    "aliases": [],
+    "category": "06-g. Qemu-system/KGDB Cooperation",
+    "summary": "Walk a kernel rbtree.",
+    "doc": "",
+    "example": "",
+    "note": "",
+    "syntax": "",
+    "schema": {"type": "object", "properties": {}},
+    "preconditions": {
+      "requires_running": True,
+      "requires_kernel": False,
+      "requires_arch_set": False,
+      "required_modes": ["qemu-system", "kgdb"],
+      "excluded_modes": [],
+      "required_archs": [],
+      "excluded_archs": [],
+      "modules": [],
+      "timeout": None,
+    },
+  }
+  tools, agent, _session = make_tools(entries=[kernel_entry])
+  env = tools.search_commands("kwalk rbtree")
+  entry = env["data"]["unavailable"][0]
+  assert entry["next_state_change"] == (
+    "open a session in qemu-system or kgdb mode (current mode: userspace)"
+  )
+  agent.stop()
+
+
+def test_command_detail_reports_blocker_and_next_state_change():
+  tools, agent, _session = make_tools(state=_STOPPED_STATE)
+  detail = tools.command_detail("heap chunks")
+  assert detail["data"]["preconditions"]["requires_running"] is True
+  assert detail["data"]["unavailable_reason"] == (
+    "requires a running target (run/continue to a stop first)"
+  )
+  assert detail["data"]["next_state_change"] == (
+    "run the target to a stop (starti/run/continue) then retry"
+  )
+
+  # an available entry stays free of the unavailability fields
+  agent.state["running"] = True
+  available = tools.command_detail("heap chunks")
+  assert "unavailable_reason" not in available["data"]
+  assert "next_state_change" not in available["data"]
+  agent.stop()
+
+
+def test_concurrent_gef_run_calls_over_one_session_both_succeed():
+  tools, agent, _session = make_tools()
+  try:
+    barrier = threading.Barrier(2)
+    results = []
+
+    def call():
+      barrier.wait()
+      results.append(tools.gef_run("heap chunks"))
+
+    threads = [threading.Thread(target=call) for _ in range(2)]
+    for thread in threads:
+      thread.start()
+    for thread in threads:
+      thread.join(timeout=30)
+    assert len(results) == 2
+    for env in results:
+      assert env["data"]["ok"] is True, env["data"]
+  finally:
+    agent.stop()
+
+
+def test_unexpected_exception_returns_internal_error_envelope():
+  tools, agent, _session = make_tools()
+
+  def boom(*args, **kwargs):
+    raise RuntimeError("token=secret123 in /home/secret/x.sock")
+
+  try:
+    tools.gef_run = boom
+    env = tools.dispatch("gef_run", "heap chunks")
+    assert env["data"]["error"]["code"] == "internal-error"
+    message = env["data"]["error"]["message"]
+    assert "/home/secret" not in message
+    assert "secret123" not in message
+    assert "RuntimeError" in message
+    assert env["hints"]
+  finally:
+    agent.stop()
+
+
+def test_dispatch_guard_never_leaks_exceptions_through_the_mcp_layer():
+  import asyncio
+  import json
+
+  from gef_mcp.server.app import build_server
+
+  tools, agent, _session = make_tools()
+
+  def boom(*args, **kwargs):
+    raise RuntimeError("kaboom path=/tmp/secret.sock")
+
+  try:
+    tools.gef_run = boom
+    server = build_server(tools)
+    result = asyncio.run(server.call_tool("gef_run", {"command": "heap chunks"}))
+    payload = json.loads(result.content[0].text)
+    assert payload["data"]["error"]["code"] == "internal-error"
+    assert "/tmp/secret.sock" not in payload["data"]["error"]["message"]
+  finally:
+    agent.stop()
+
+
+def test_session_state_reports_the_running_server_version():
+  tools, agent, _session = make_tools()
+  try:
+    env = tools.session_state()
+    assert env["session"]["server_version"] == importlib.metadata.version("gef-mcp")
+  finally:
+    agent.stop()
+
+
+def test_session_state_omits_gef_commit_without_a_managed_home():
+  tools, agent, _session = make_tools()
+  try:
+    env = tools.session_state()
+    assert "gef_commit" not in env["data"]
+  finally:
+    agent.stop()
+
+
+def test_session_state_reports_the_managed_gef_commit(tmp_path):
+  provision.write_lock(tmp_path, {"commit": "abc1234", "python": "3.14.4"})
+
+  agent = FakeAgent(
+    entries=ENTRIES,
+    state={
+      "gdb_version": "17.1",
+      "mode": "userspace",
+      "arch": "x86_64",
+      "running": True,
+      "kernel": False,
+    },
+  )
+  agent.start()
+  mgr = SessionManager(home=tmp_path, agent_path=None)
+  mgr.attach_remote(agent.path, agent.token)
+  tools = Tools(mgr)
+  try:
+    env = tools.session_state()
+    assert env["session"]["gef_commit"] == "abc1234"
+    assert env["session"]["server_version"]
+  finally:
+    agent.stop()
+
+
+def test_search_results_are_slimmed_to_discovery_fields():
+  tools, agent, _session = make_tools(entries=ENTRIES)
+  env = tools.search_commands("heap", limit=5)
+  slim = {"name", "aliases", "category", "summary", "policy_class"}
+  assert env["data"]["results"], "expected at least one available result"
+  for r in env["data"]["results"]:
+    assert set(r) <= slim
+  for u in env["data"]["unavailable"]:
+    assert set(u) <= slim | {"unavailable_reason", "next_state_change"}
+    assert "unavailable_reason" in u
+  agent.stop()
+def test_command_detail_slims_default_preconditions():
+  tools, agent, _session = make_tools(entries=ENTRIES)
+  detail = tools.command_detail("heap chunks")
+  pre = detail["data"]["preconditions"]
+  assert pre == {"requires_running": True}
+  agent.stop()
+def test_command_detail_doc_drops_duplicated_sections_and_ansi():
+  entries = [
+    {
+      "name": "fancy",
+      "aliases": [],
+      "category": "cat",
+      "summary": "Do a thing.",
+      "doc": "Do a thing.\n\n\x1b[1;33mSyntax:\x1b[0m\nusage: fancy\n\n\x1b[1;33mExample:\x1b[0m\n  fancy\n",
+      "example": "  fancy\n",
+      "note": "",
+      "syntax": "usage: fancy\n",
+      "schema": {},
+      "preconditions": {},
+    }
+  ]
+  tools, agent, _session = make_tools(entries=entries)
+  detail = tools.command_detail("fancy")
+  assert "\x1b" not in json.dumps(detail)
+  assert "doc" not in detail["data"]
+  assert detail["data"]["syntax"] == "usage: fancy\n"
+  agent.stop()
+def test_repeated_envelopes_suppress_unchanged_state_echo():
+  tools, agent, session = make_tools(entries=ENTRIES)
+  first = tools.search_commands("heap", limit=5)
+  assert first["session"].get("mode") is not None
+  second = tools.search_commands("patch", limit=5)
+  assert second["session"] == {"id": session.id, "state_unchanged": True}
+  agent.state["mode"] = "kernel"
+  third = tools.search_commands("heap", limit=5)
+  assert third["session"]["mode"] == "kernel"
+  agent.stop()

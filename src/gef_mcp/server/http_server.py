@@ -174,7 +174,7 @@ def serve_http(
   trace = Trace(home=home, agent=agent or os.environ.get("GEF_MCP_AGENT"))
   try:
     consume_hook_links(trace, home)
-  except Exception:
+  except (OSError, ValueError):
     pass  # startup tracing must never take the server down
   tools = Tools(
     manager, artifacts_root=Path(artifacts) if artifacts else None, trace=trace
@@ -206,4 +206,5 @@ def serve_http(
   except KeyboardInterrupt:
     pass
   finally:
+    trace.close()
     manager.close_all()

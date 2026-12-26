@@ -1,5 +1,4 @@
 import json
-import os
 import stat
 import tomllib
 from pathlib import Path
@@ -83,6 +82,22 @@ def test_windows_launch_wraps_in_wsl_with_inline_env():
   assert launch[4].startswith(f"GEF_MCP_CAPABILITIES={CAPS} exec ")
 
 
+def test_install_never_enables_persistent_history_implicitly(tmp_path, monkeypatch):
+  monkeypatch.setenv("GEF_MCP_TRACE", "1")
+  config = tmp_path / "mcp.json"
+  _install("cursor", config)
+  entry = json.loads(config.read_text())["mcpServers"]["gef-mcp"]
+  assert "GEF_MCP_TRACE" not in entry["env"]
+
+
+def test_install_does_not_enable_history_by_default(tmp_path, monkeypatch):
+  monkeypatch.delenv("GEF_MCP_TRACE", raising=False)
+  config = tmp_path / "mcp.json"
+  _install("cursor", config)
+  entry = json.loads(config.read_text())["mcpServers"]["gef-mcp"]
+  assert "GEF_MCP_TRACE" not in entry["env"]
+
+
 def _fake_cli(tmp_path: Path, name: str) -> Path:
   bindir = tmp_path / "bin"
   bindir.mkdir(exist_ok=True)
@@ -107,7 +122,7 @@ def test_install_claude_code_delegates_to_native_cli(tmp_path, monkeypatch):
   )
   argv = log.read_text().splitlines()
   assert argv[:2] == ["mcp", "add"]
-  assert f"--env" in argv and f"GEF_MCP_CAPABILITIES={CAPS}" in argv
+  assert "--env" in argv and f"GEF_MCP_CAPABILITIES={CAPS}" in argv
   assert "--transport" in argv and "--scope" in argv and "user" in argv
   assert "gef-mcp" in argv and "--" in argv
   assert argv[argv.index("--") + 1] == "/usr/bin/python3"
@@ -169,17 +184,44 @@ def test_cli_help_and_unknown_agent(capsys):
   out = capsys.readouterr().out
   assert "install" in out and "doctor" in out
 
+
+def test_doctor_json_cli_option_is_forwarded(monkeypatch):
+  seen = []
+  monkeypatch.setattr(doctor, "main", lambda argv: seen.extend(argv) or 0)
+
+  assert cli.main(["doctor", "--quick", "--json"]) == 0
+
+  assert seen == ["--quick", "--json"]
+
+
+def test_logs_preview_cli_does_not_create_archive(tmp_path, monkeypatch, capsys):
+  from gef_mcp.server import logs
+
+  home = tmp_path / "home"
+  home.mkdir()
+  monkeypatch.setattr(logs, "default_home", lambda: home)
+
+  assert cli.main(["logs", "--preview", "--out", str(tmp_path / "never.zip")]) == 0
+
+  assert "preview:" in capsys.readouterr().out
+  assert not (tmp_path / "never.zip").exists()
+
   with pytest.raises(SystemExit) as exc:
     cli.main(["install", "bogus-agent"])
   assert exc.value.code == 2
 
 
-def test_cli_serve_is_the_default(monkeypatch):
+def test_cli_no_args_shows_help_and_stdio_starts_server(monkeypatch, capsys):
   seen = []
   monkeypatch.setattr(cli, "_serve", lambda args: seen.append(args) or 0)
   assert cli.main([]) == 0
-  assert cli.main(["serve"]) == 0
-  assert len(seen) == 2
+  assert not seen
+  assert "usage: gef-mcp" in capsys.readouterr().out
+  assert cli.main(["stdio"]) == 0
+  assert len(seen) == 1
+  with pytest.raises(SystemExit) as exc:
+    cli.main(["serve"])
+  assert exc.value.code == 2
 
 
 def test_cli_install_cursor_end_to_end(tmp_path, capsys):

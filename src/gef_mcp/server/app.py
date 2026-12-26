@@ -87,12 +87,17 @@ def build_server(tools: Tools):
 
   server = MCPServer(name="gef-mcp", instructions=INSTRUCTIONS, version="0.1.0")
 
+  # Every handler funnels through tools.dispatch, so an unexpected exception
+  # (a defect in our own code, not a session failure) comes back as the
+  # standard teaching envelope instead of the MCP layer's bare
+  # "Error executing tool".
+
   @server.tool(
     name="gef_session_state",
     description="Session, target, mode and GEF details for a debugging session.",
   )
   def gef_session_state(session: str | None = None) -> dict:
-    return tools.session_state(session)
+    return tools.dispatch("session_state", session=session)
 
   @server.tool(
     name="gef_session_open",
@@ -101,27 +106,27 @@ def build_server(tools: Tools):
   def gef_session_open(
     program: str | None = None, args: list[str] | None = None
   ) -> dict:
-    return tools.session_open(program=program, args=args)
+    return tools.dispatch("session_open", program=program, args=args)
 
   @server.tool(
     name="gef_session_attach",
     description="Attach to an agent a human started with mcp-serve.",
   )
   def gef_session_attach(socket_path: str, token: str) -> dict:
-    return tools.session_attach(socket_path, token)
+    return tools.dispatch("session_attach", socket_path, token)
 
   @server.tool(
     name="gef_session_list", description="List open sessions and which one is current."
   )
   def gef_session_list() -> dict:
-    return tools.session_list()
+    return tools.dispatch("session_list")
 
   @server.tool(
     name="gef_session_close",
     description="Close a session; owned sessions terminate their GDB.",
   )
   def gef_session_close(session: str | None = None) -> dict:
-    return tools.session_close(session)
+    return tools.dispatch("session_close", session=session)
 
   @server.tool(
     name="gef_search_commands",
@@ -130,14 +135,16 @@ def build_server(tools: Tools):
   def gef_search_commands(
     query: str, limit: int = 10, offset: int = 0, session: str | None = None
   ) -> dict:
-    return tools.search_commands(query, limit=limit, offset=offset, session=session)
+    return tools.dispatch(
+      "search_commands", query, limit=limit, offset=offset, session=session
+    )
 
   @server.tool(
     name="gef_command_detail",
     description="Schema, example, caveats and preconditions for one GEF command.",
   )
   def gef_command_detail(name: str, session: str | None = None) -> dict:
-    return tools.command_detail(name, session=session)
+    return tools.dispatch("command_detail", name, session=session)
 
   @server.tool(
     name="gef_run",
@@ -149,22 +156,28 @@ def build_server(tools: Tools):
     timeout: float | None = None,
     session: str | None = None,
   ) -> dict:
-    return tools.gef_run(
-      command, allow_mutation=allow_mutation, timeout=timeout, session=session
+    return tools.dispatch(
+      "gef_run",
+      command,
+      allow_mutation=allow_mutation,
+      timeout=timeout,
+      session=session,
     )
 
   @server.tool(name="gdb_run", description="Run an allowlisted raw GDB command.")
   def gdb_run(
     command: str, allow_mutation: bool = False, session: str | None = None
   ) -> dict:
-    return tools.gdb_run(command, allow_mutation=allow_mutation, session=session)
+    return tools.dispatch(
+      "gdb_run", command, allow_mutation=allow_mutation, session=session
+    )
 
   @server.tool(
     name="gef_interrupt",
     description="Cancel whatever the session is doing; works while it is blocked.",
   )
   def gef_interrupt(session: str | None = None) -> dict:
-    return tools.interrupt(session)
+    return tools.dispatch("interrupt", session=session)
 
   return server
 
@@ -194,7 +207,7 @@ def serve_stdio() -> None:
   trace = Trace(home=home, agent=os.environ.get("GEF_MCP_AGENT"))
   try:
     consume_hook_links(trace, home)
-  except Exception:
+  except (OSError, ValueError):
     pass  # startup tracing must never take the server down
   tools = Tools(
     manager, artifacts_root=Path(artifacts) if artifacts else None, trace=trace
@@ -203,15 +216,16 @@ def serve_stdio() -> None:
   try:
     server.run("stdio")
   finally:
+    trace.close()
     manager.close_all()
 
 
 def main(argv: list[str] | None = None) -> int:
-  """Single entry point: `gef-mcp [serve|install <agent>|doctor]`."""
+  """Console entry point. MCP clients launch ``serve_stdio`` directly."""
   from gef_mcp.server.cli import main as cli_main
 
   return cli_main(argv)
 
 
 if __name__ == "__main__":
-  raise SystemExit(main())
+  serve_stdio()

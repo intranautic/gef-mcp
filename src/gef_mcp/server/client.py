@@ -6,6 +6,7 @@ Standard library only, plus our own framing module.
 from __future__ import annotations
 
 import socket
+import threading
 from collections import deque
 from typing import Any, Callable
 
@@ -37,6 +38,10 @@ class AgentClient:
     self._reader = FrameReader()
     self._pending: deque = deque()
     self._counter = 0
+    # Concurrent MCP tool calls share one client, hence one socket: without
+    # this lock, overlapping request() calls interleave their sends and
+    # split response frames across two readers, corrupting both exchanges.
+    self._lock = threading.Lock()
 
   def connect(self) -> dict:
     """Authenticate and return the agent's hello frame."""
@@ -53,22 +58,29 @@ class AgentClient:
   def request(
     self, method: str, params: dict | None = None, *, timeout: float | None = None
   ) -> dict:
-    if self._sock is None:
-      raise AgentError("not_connected", "connect() before request()")
-    self._counter += 1
-    request_id = f"r{self._counter}"
-    self._send(request_frame(request_id, method, params or {}))
-    if timeout is not None:
-      self._sock.settimeout(timeout)
-    try:
-      frame = self._read_until(
-        lambda m: m.get("type") == "response" and m.get("id") == request_id
-      )
-    finally:
+    """Send one request and wait for its answer; never run concurrently.
+
+    The whole exchange (send, read past event frames, match the response id)
+    is serialized per client: a frame read by the wrong waiter is lost
+    forever, so overlapping callers take turns on the socket.
+    """
+    with self._lock:
+      if self._sock is None:
+        raise AgentError("not_connected", "connect() before request()")
+      self._counter += 1
+      request_id = f"r{self._counter}"
+      self._send(request_frame(request_id, method, params or {}))
       if timeout is not None:
-        self._sock.settimeout(self._timeout)
-    self._raise_for(frame)
-    return frame.get("result") or {}
+        self._sock.settimeout(timeout)
+      try:
+        frame = self._read_until(
+          lambda m: m.get("type") == "response" and m.get("id") == request_id
+        )
+      finally:
+        if timeout is not None:
+          self._sock.settimeout(self._timeout)
+      self._raise_for(frame)
+      return frame.get("result") or {}
 
   def close(self) -> None:
     if self._sock is not None:

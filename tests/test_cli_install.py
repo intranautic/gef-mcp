@@ -1,4 +1,5 @@
 import json
+import platform
 import stat
 import tomllib
 from pathlib import Path
@@ -80,6 +81,36 @@ def test_windows_launch_wraps_in_wsl_with_inline_env():
   )
   assert launch[:3] == ["wsl.exe", "-e", "bash"]
   assert launch[4].startswith(f"GEF_MCP_CAPABILITIES={CAPS} exec ")
+
+
+@pytest.mark.parametrize(
+  "release,path,expected",
+  [
+    ("6.8.0-generic", "/mnt/data/config.json", False),
+    ("6.8.0-generic", "/mnt/c/Users/user/config.json", False),
+    ("6.6.87.2-microsoft-standard-WSL2", "/mnt/c/Users/user/config.json", True),
+    ("6.6.87.2-microsoft-standard-WSL2", "/mnt/data/config.json", False),
+    ("6.6.87.2-microsoft-standard-WSL2", "/home/user/config.json", False),
+  ],
+)
+def test_windows_path_detection_requires_wsl_and_drive_mount(
+  monkeypatch, release, path, expected
+):
+  monkeypatch.setattr(platform, "release", lambda: release)
+  assert install._is_windows_path(path) is expected
+
+
+def test_native_linux_discovery_does_not_run_windows_programs(monkeypatch):
+  monkeypatch.setattr(platform, "release", lambda: "6.8.0-generic")
+  calls = []
+
+  def record_command(command, **_kwargs):
+    calls.append(command)
+    raise FileNotFoundError(command[0])
+
+  monkeypatch.setattr(install.subprocess, "run", record_command)
+  assert install.windows_candidates(install.AGENTS["cursor"]) == []
+  assert calls == []
 
 
 def test_install_never_enables_persistent_history_implicitly(tmp_path, monkeypatch):

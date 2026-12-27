@@ -6,15 +6,39 @@ debugging tools—through the Model Context Protocol (MCP).
 
 ## Install
 
-Requirements: Linux or WSL2, GDB built with Python 3.14, and network access on
-first run.
+Requirements: native Linux (WSL is optional), Python 3.14+, GDB built with
+Python 3.14+, Git, and network access on first run. Use the same Python
+major/minor version for the server and GDB so GEF's managed dependency
+environment matches GDB.
 
-Install the package and register it with an MCP client:
+### Native Linux
+
+Check the Python embedded in GDB before installing:
 
 ```bash
-pip install gef-mcp
+gdb -q -nx -batch -ex 'python import sys; print(sys.version)'
+```
+
+Installing a newer standalone Python does **not** upgrade GDB's embedded
+Python. If this command reports a version below 3.14 or no Python support,
+install a compatible GDB package or build GDB with
+`--with-python=/absolute/path/to/python3.14`. Ensure that GDB is on `PATH`
+when starting the MCP client.
+
+Install in a virtual environment and register it with an MCP client:
+
+```bash
+python3.14 -m venv ~/.local/share/gef-mcp-server
+~/.local/share/gef-mcp-server/bin/python -m pip install gef-mcp
+source ~/.local/share/gef-mcp-server/bin/activate
+gef-mcp doctor
 gef-mcp install opencode
 ```
+
+Native Linux clients launch the installed Python directly; no Windows tools
+or WSL installation are needed. Normal Linux mount points under `/mnt` are
+supported. On WSL, standard Windows drive paths such as `/mnt/c/...` are
+auto-detected; use `--windows` for a Windows client on a custom mount path.
 
 Supported install identifiers: `opencode`, `claude-code`, `codex`,
 `antigravity-cli` (also `antigravity` or `agy`), `cursor`, and `gemini-cli`
@@ -43,7 +67,7 @@ Run the diagnostic before starting a session:
 gef-mcp doctor
 ```
 
-It checks the Python and GDB prerequisites, the managed GEF installation, MCP
+It checks Python, GDB's embedded Python, the managed GEF installation, MCP
 communication, and supported client registrations. For machine-readable output,
 use `gef-mcp doctor --json` (schema version 1; configuration contents are not
 printed). Use `gef-mcp doctor --quick` to skip the live MCP handshake.

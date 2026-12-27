@@ -72,9 +72,48 @@ def _check_gdb() -> Check:
     if not first or "gdb" not in first[0].lower():
       return Check("gdb", "UNKNOWN", f"unrecognized gdb --version output ({gdb})")
     detail = first[0] if first else f"at {gdb}"
-    return Check("gdb", "PASS", f"{detail} ({gdb})")
+    proc = subprocess.run(
+      [
+        gdb,
+        "-q",
+        "-nx",
+        "-batch",
+        "-ex",
+        (
+          'python import json, sys; print("GEF_MCP_PYTHON=" + '
+          "json.dumps(list(sys.version_info[:3])))"
+        ),
+      ],
+      capture_output=True,
+      text=True,
+      timeout=10,
+      check=False,
+    )
+    versions = [
+      line.removeprefix("GEF_MCP_PYTHON=")
+      for line in proc.stdout.splitlines()
+      if line.startswith("GEF_MCP_PYTHON=")
+    ]
+    if proc.returncode != 0 or not versions:
+      return Check(
+        "gdb", "FAIL", f"{detail} ({gdb}): embedded Python probe failed; requires >=3.14"
+      )
+    version = json.loads(versions[-1])
+    if (
+      not isinstance(version, list)
+      or len(version) != 3
+      or any(type(part) is not int for part in version)
+    ):
+      return Check("gdb", "FAIL", f"invalid embedded Python version ({gdb})")
+    status = "PASS" if tuple(version) >= (3, 14) else "FAIL"
+    return Check(
+      "gdb",
+      status,
+      f"{detail} ({gdb}); embedded Python {'.'.join(map(str, version))} "
+      "(requires >=3.14; installing another Python does not change GDB's Python)",
+    )
   except Exception as exc:
-    return Check("gdb", "FAIL", f"gdb --version failed: {exc}")
+    return Check("gdb", "FAIL", f"GDB/Python probe failed: {exc}")
 
 
 def _check_agent_shim() -> Check:

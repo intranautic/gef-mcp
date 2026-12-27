@@ -1,7 +1,32 @@
 import json
 import subprocess
 
+import pytest
+
 from gef_mcp.server import doctor
+
+
+@pytest.mark.parametrize(
+  "output,returncode,status",
+  [
+    ("GEF_MCP_PYTHON=[3, 14, 0]\n", 0, "PASS"),
+    ("GEF_MCP_PYTHON=[3, 12, 3]\n", 0, "FAIL"),
+    ("Python scripting is not supported in this copy of GDB.\n", 1, "FAIL"),
+    ("", 0, "FAIL"),
+  ],
+)
+def test_gdb_checks_embedded_python(monkeypatch, output, returncode, status):
+  monkeypatch.setattr(doctor.shutil, "which", lambda _name: "/usr/bin/gdb")
+
+  def probe(command, **_kwargs):
+    if command == ["/usr/bin/gdb", "--version"]:
+      return subprocess.CompletedProcess(command, 0, "GNU gdb 16.1\n", "")
+    return subprocess.CompletedProcess(command, returncode, output, "")
+
+  monkeypatch.setattr(doctor.subprocess, "run", probe)
+  check = doctor._check_gdb()
+  assert check.status == status
+  assert "Python" in check.detail
 
 
 def test_gdb_nonzero_version_probe_is_not_pass(monkeypatch):

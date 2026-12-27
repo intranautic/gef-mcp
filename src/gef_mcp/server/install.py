@@ -1,7 +1,7 @@
 """Install gef-mcp into MCP client ("agent") configurations.
 
 One registry describes each supported client: where its global MCP config
-lives (WSL home and Windows user profile variants) and how a server entry is
+lives (Linux home and Windows user profile variants) and how a server entry is
 written there. Clients with a native MCP management CLI (Claude Code, Codex)
 are delegated to when that binary is available - the pattern FastMCP's
 ``fastmcp install <client>`` uses - with direct config merging as the
@@ -20,6 +20,8 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import platform
+import re
 import shlex
 import shutil
 import subprocess
@@ -142,7 +144,7 @@ def build_launch(
 
   On Windows the server lives in WSL, so the client launches it through
   ``wsl.exe`` and the env vars are inlined in the bash command (WSL does not
-  reliably propagate them from the Windows process environment). Inside WSL
+  reliably propagate them from the Windows process environment). On Linux
   the interpreter runs directly and each config carries them in its own env
   block. ``capabilities=None`` means DEFAULT_CAPABILITIES; "" means no grant
   beyond the server's own defaults. ``agent`` (the resolved spec name) adds
@@ -169,8 +171,13 @@ def build_launch(
 build_command = build_launch
 
 
+def _is_wsl() -> bool:
+  return "microsoft" in platform.release().lower()
+
+
 def _is_windows_path(path: str | Path) -> bool:
-  return str(path).startswith("/mnt/")
+  # /mnt is also a normal Linux mount point, not evidence of a Windows client.
+  return _is_wsl() and re.match(r"^/mnt/[a-zA-Z]/", str(path)) is not None
 
 
 def _env_dict(
@@ -193,6 +200,8 @@ def candidate_configs(spec: AgentSpec, home: Path) -> list[Path]:
 
 
 def windows_candidates(spec: AgentSpec) -> list[Path]:
+  if not _is_wsl():
+    return []
   out: list[Path] = []
   try:
     proc = subprocess.run(

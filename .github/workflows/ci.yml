@@ -11,6 +11,7 @@ permissions:
 jobs:
   test:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
 
@@ -26,15 +27,41 @@ jobs:
       - name: Ruff (pinned ruleset, see [tool.ruff.lint] in pyproject.toml)
         run: uv run ruff check src tests
 
-      - name: Install gdb
-        # gdb is only needed by tests/test_live_binaries.py, whose targets are
-        # the pwnable.tw binaries - those files exist on dev machines only, so
-        # the live cases are expected-local-only and self-skip in CI via the
-        # _skip_reason checks (missing target path -> skip, not fail).
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends gdb
+      - name: Build GDB with the project's Python on native Linux
+        # Installing Python 3.14 does not change the Python embedded in the
+        # distro GDB. The agent and owned-session integration tests need both.
+        env:
+          GDB_VERSION: "17.1"
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential texinfo libgmp-dev libmpfr-dev
+          curl --fail --location --retry 3 "https://ftp.gnu.org/gnu/gdb/gdb-${GDB_VERSION}.tar.xz" -o "$RUNNER_TEMP/gdb.tar.xz"
+          tar -xf "$RUNNER_TEMP/gdb.tar.xz" -C "$RUNNER_TEMP"
+          mkdir "$RUNNER_TEMP/gdb-build"
+          cd "$RUNNER_TEMP/gdb-build"
+          "$RUNNER_TEMP/gdb-${GDB_VERSION}/configure" \
+            --prefix="$RUNNER_TEMP/gdb-install" \
+            --with-python="$GITHUB_WORKSPACE/.venv/bin/python" \
+            --disable-werror
+          make -j2 all-gdb
+          make install-gdb
+          echo "$RUNNER_TEMP/gdb-install/bin" >> "$GITHUB_PATH"
+
+      - name: Verify native Linux and embedded Python
+        run: |
+          uv run python -c "import platform; assert platform.system() == 'Linux'; assert 'microsoft' not in platform.release().lower()"
+          gdb -q -nx -batch -ex 'python import sys; print(sys.version); assert sys.version_info >= (3, 14)'
+
+      - name: Provision managed GEF for integration tests
+        # Provision before collection so the real-GEF attach test cannot skip
+        # merely because it ran before the owned-session tests.
+        run: uv run python -c "from gef_mcp.server.provision import ensure_instance; print(ensure_instance().gef_path)"
 
       - name: Test
         run: uv run pytest -q
+
+      - name: Verify installed server and GDB
+        run: uv run gef-mcp doctor
 
       - name: Audit dependencies
         run: uv run --with pip-audit pip-audit

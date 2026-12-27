@@ -98,7 +98,7 @@ def install_opencode(
 
   path = Path(config_path) if config_path is not None else find_config()
   if windows is None:
-    windows = str(path).startswith("/mnt/")
+    windows = _install._is_windows_path(path)
 
   tools: list[str] = []
   if verify:
